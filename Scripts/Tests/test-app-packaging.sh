@@ -73,8 +73,16 @@ done
 [[ "$(plutil -extract SUEnableInstallerLauncherService raw -o - "$plist")" == false ]] \
     || fail "SUEnableInstallerLauncherService is not false"
 codesign --verify --strict "$sparkle" || fail "Sparkle.framework does not verify"
-# A bundle that can update itself names Lyte's feed and the committed key.
-if feed_key="$(plutil -extract SUPublicEDKey raw -o - "$plist" 2>/dev/null)"; then
+# Only interactive bundles carry update configuration.
+if (( diagnostic_build )); then
+    for key in SUFeedURL SUPublicEDKey; do
+        if plutil -extract "$key" raw -o - "$plist" >/dev/null 2>&1; then
+            fail "a diagnostic app carries $key"
+        fi
+    done
+else
+    feed_key="$(plutil -extract SUPublicEDKey raw -o - "$plist")" \
+        || fail "missing Sparkle public key"
     [[ "$feed_key" == "$(tr -d '[:space:]' < "$repo_root/Client/Updates/sparkle-public-key.txt")" ]] \
         || fail "SUPublicEDKey is not Client/Updates/sparkle-public-key.txt"
     [[ "$(plutil -extract SUFeedURL raw -o - "$plist")" == \

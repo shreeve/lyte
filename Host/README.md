@@ -31,6 +31,10 @@ Building on pup, including the `LD_LIBRARY_PATH` shim:
 
 ## Run by hand
 
+Use a trusted test network. `--no-advertise` disables discovery only.
+By default a client with the public key can connect. See
+[pairing and enforcement](../docs/OPERATIONS.md#pairing-a-client).
+
 Hand-run binaries need the DRM capability (`sudo setcap cap_sys_admin+ep
 BINARY`, re-applied after every rebuild) and must live off `/tmp`. Never
 run one on the standing port 41151 (a listener on a port another socket

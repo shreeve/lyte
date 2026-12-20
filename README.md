@@ -22,6 +22,17 @@ UDP. There is no VNC, RDP, RTSP, GameStream, Sunshine or Moonlight
 underneath; every datagram is sealed after a Noise handshake, and paced,
 measured and repaired by Lyte's own transport.
 
+The [changelog](CHANGELOG.md) separates the latest release from work on
+`main`. The [experimental Chrome viewer](docs/BROWSER.md) on `main` can
+also control a Linux desktop through a Janus WebTransport relay. It
+requires a separately configured site and a compatible browser.
+
+**Use a trusted network.** By default the host accepts unpaired clients
+that know its public key. After pairing the native client, enable
+[`--require-paired`](docs/OPERATIONS.md#pairing-a-client) to restrict access.
+The browser viewer currently creates a new identity on each connection.
+Keep the default host and viewer off the public Internet.
+
 ## What you get
 
 - **A crisp, live picture.** The host captures the screen straight from
@@ -36,8 +47,8 @@ measured and repaired by Lyte's own transport.
   side.
 - **Clipboard and files.** Share text and images both ways, per host, and
   drop files onto the window to send them to a host that accepts files.
-- **Security by default.** Every packet is encrypted; a Mac pairs with a
-  host once, with a PIN, and the host is pinned by its key thereafter.
+- **Encrypted sessions.** Noise protects desktop traffic. The Mac pairs
+  with a PIN and remembers the host by its public key across address changes.
 - **Resilience.** Error correction, targeted repair, congestion control
   that recovers from Wi-Fi spikes in seconds, and roaming when the host
   restarts or moves.
@@ -66,8 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/Scripts/install.s
 [latest release](https://github.com/shreeve/lyte/releases/latest) and drag
 `Lyte.app` to Applications.
 
-Lyte updates itself: **Lyte → Check for Updates…** (Sparkle), and it checks
-daily on its own.
+Use **Lyte → Check for Updates…** or enable automatic checks in Sparkle.
 
 **The host** runs on Linux: one GNOME/Mutter Wayland seat with an Intel
 GPU that drives the display. Build and install it with
@@ -85,8 +95,8 @@ GPU that drives the display. Build and install it with
    by name; a paired host the network does not advertise appears as
    "last seen at address:port". To reach a host the network does not
    advertise, type its name or IPv4 address (optionally `:port`; 41151
-   by default) in the connection window. Beyond the LAN, use Tailscale or
-   a port forward; Lyte runs no relay service.
+   by default) in the connection window. Beyond the LAN, use a private
+   network such as Tailscale. Lyte has no managed Internet relay.
 3. **In the stream window**, click to type and point on the host.
 
 | Shortcut | What it does |
@@ -136,9 +146,9 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 
 ## Build from source
 
-Requirements: macOS with full Xcode (Command Line Tools lack XCTest); for
-the host, a Linux machine as described in
-[Host/INSTALL.md](Host/INSTALL.md).
+Use a full Git clone with tags, macOS with Xcode, and the
+[gate prerequisites](docs/TESTING.md#requirements) for the complete test
+run. For the host, see [Host/INSTALL.md](Host/INSTALL.md).
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -149,12 +159,13 @@ swift test --package-path Wire -Xswiftc -warnings-as-errors
 # Every macOS gate at once
 Scripts/CI/test-all-macos.sh
 
-# Build, sign and launch the client (quit a running Lyte first)
+# Build, sign and launch the development client (quit any installed copy first)
 Scripts/make-app.sh
 Scripts/launch-app.sh
 ```
 
-Client binaries that talk to a host must be signed with a stable identity
+Development apps use the public Sparkle feed. Diagnostic bundles omit
+update configuration. Client binaries that talk to a host must be signed with a stable identity
 so the Keychain grant for the pairing key survives rebuilds; see
 [docs/MACOS-SIGNING.md](docs/MACOS-SIGNING.md). Cutting a release is in
 [docs/RELEASING.md](docs/RELEASING.md). To install a host, follow
@@ -167,6 +178,7 @@ so the Keychain grant for the pairing key survives rebuilds; see
 |---|---|
 | [AGENTS.md](AGENTS.md) | Repository law: ownership, doctrine, safety, change discipline |
 | [HANDOFF.md](HANDOFF.md) | Current branch, live rig state, what is next |
+| [docs/README.md](docs/README.md) | Living references, proposals, binding decisions and history |
 | [TODO.md](TODO.md) | Deferred work |
 | [CHANGELOG.md](CHANGELOG.md) | User-visible changes per release |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Packages, targets, data flow, threads |
@@ -186,6 +198,9 @@ so the Keychain grant for the pairing key survives rebuilds; see
 2. A macOS host (ScreenCaptureKit and VideoToolbox leaves).
 3. Windows and Linux client and host shells around the same cores.
 4. Mobile and relay surfaces once the peer platforms earn them.
+
+The [remote access proposal](docs/REMOTE-ACCESS.md) explores enrollment,
+device discovery and Internet connectivity. It is open for review.
 
 The intended product model resolves policy from intent (Work or Play) and
 network (Local or Remote); the app does not expose it yet. See

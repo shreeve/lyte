@@ -60,6 +60,21 @@ Game streaming has broad hardware and client coverage. Lyte is narrower and
 optimizes for one encrypted, damage-driven desktop session whose timing and
 recovery policy it owns end to end.
 
+## UniFi Remote
+
+The [December 2026 announcement](https://blog.ui.com/article/introducing-unifi-remote)
+describes three distinct workflows. Endpoint lets a user share a screen
+with support. Remote Agent enrolls Mac and Windows computers through an
+installation link and makes them accessible in Site Manager. Hardware
+KVM adds control before the operating system boots. The 4K claim belongs
+to the KVM. The announcement gives no comparable software latency,
+bandwidth or image-quality measurements.
+
+The closest comparison for Lyte is Remote Agent. Lyte controls a Linux
+desktop from a Mac or an experimental browser viewer. The
+[remote access proposal](REMOTE-ACCESS.md) explores simpler enrollment
+and one inventory. Hardware KVM is outside its scope.
+
 ## Current differentiators
 
 - One independently owned protocol, with no GameStream, RTP, RTSP, VNC, or RDP

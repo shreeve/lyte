@@ -30,6 +30,14 @@ specification.
 | [Host/README.md](../Host/README.md) | Host package: testing it and running `lyte-host` by hand |
 | [Host/INSTALL.md](../Host/INSTALL.md) | Installing the host on a fresh machine |
 | [Scripts/netem/README.md](../Scripts/netem/README.md) | The netem helper and the impairment gate |
+| [Opus provenance](../Common/Sources/COpus/UPSTREAM.md) | Pinned source, license and reproduction |
+| [HEVC corpus](../Wire/Vectors/video-corpus-v1/README.md) | Frozen capture provenance and frame inventory |
+
+## Proposals
+
+[Remote access and device management](REMOTE-ACCESS.md) explores
+enrollment, the Director and a relay behind Janus. The design is pending
+owner review. The current browser contract remains [BROWSER.md](BROWSER.md).
 
 ## Decisions (binding, dated)
 

@@ -13,9 +13,9 @@ Linux host is not part of this; it deploys with
 | Install | `shreeve/homebrew-tap` → `Casks/lyte.rb` | `brew install --cask shreeve/tap/lyte` downloads the release's `Lyte-X.Y.Z.zip` into `/Applications`. `auto_updates true` leaves updating to Sparkle; `livecheck` reads the same feed. |
 | One-liner | `Scripts/install.sh` | `curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/Scripts/install.sh \| bash` downloads the latest release's `Lyte.zip` and installs it into `/Applications`, or `~/Applications` when that is not writable (`LYTE_DEST` names another folder). It refuses an app not signed by a Developer ID of team `SD6N7Z8P9P` or not accepted by Gatekeeper as notarized, refuses while Lyte or `lyte-helperd` runs, and replaces an installed copy by rename, so a failure leaves it standing. `Scripts/Tests/test-install.sh` drives it in the macOS gate with local archives and fake `codesign`, `spctl` and `pgrep`. |
 | Updater | `Client/Sources/Lyte/AppUpdater.swift` | Starts Sparkle only in a bundle whose Info.plist has `SUFeedURL` and `SUPublicEDKey` and is not a diagnostic build; adds **Lyte → Check for Updates…**. Sparkle owns the rest: the first-run "check automatically?" prompt, the update window, install on quit, relaunch. |
-| Bundle | `Scripts/make-app.sh` | Embeds `Sparkle.framework`, thinned to arm64 and without its XPC services (Lyte is not sandboxed), and signs it with the app's identity. Only `LYTE_RELEASE_VERSION=X.Y.Z` adds the feed URL and the public key, so a development build never checks. |
+| Bundle | `Scripts/make-app.sh` | Embeds `Sparkle.framework`, thinned to arm64 and without its XPC services (Lyte is not sandboxed), and signs it with the app's identity. Development and release apps carry the same feed URL and public key. Diagnostic bundles omit both. |
 | Signing | `Scripts/sign-dev.sh` | Development: the Apple Development identity, else the self-signed Lyte Dev, whose app alone carries `disable-library-validation` so it can load Sparkle ([MACOS-SIGNING.md](MACOS-SIGNING.md#hardened-runtime)). Releases: `LYTE_SIGNING_IDENTITY="Developer ID Application: …"`, with a secure timestamp and a team-anchored requirement. |
-| Release | `Scripts/release.sh` | Builds with the Developer ID, notarizes and staples, zips (`Lyte-X.Y.Z.zip`, copied as `Lyte.zip`), writes `appcast.xml` with the archive's EdDSA signature, and publishes the tagged GitHub release. It then signs the feed document itself (`sign_update`), verifies it before publishing, and verifies the published copy again. |
+| Release | `Scripts/release.sh` | Signs with Developer ID, notarizes, staples and creates `Lyte-X.Y.Z.zip` and its copy `Lyte.zip`. It signs the archive and feed, verifies the feed, publishes the GitHub release, then verifies the downloaded feed again. |
 | Feed | `appcast.xml` on the latest release | `SUFeedURL` is `https://github.com/shreeve/lyte/releases/latest/download/appcast.xml`. |
 | Key | `Client/Updates/sparkle-public-key.txt` | The public half of the update-signing key; the private half is in the login keychain under the account `lyte`. |
 
@@ -40,6 +40,12 @@ Versions: `CFBundleShortVersionString` is the release's `X.Y.Z`, and a
 development build's is the newest `vX.Y.Z` tag it descends from;
 `CFBundleVersion` stays `make-app.sh`'s increasing build number, which is
 what Sparkle orders updates by.
+
+An interactive development build can offer a newer published release.
+Installing it replaces that particular bundle. A local build with a higher
+build number can report that it is current even when its display version
+matches an older tag. The diagnostic bundle still links Sparkle but has
+neither `SUFeedURL` nor `SUPublicEDKey`.
 
 ## One-time setup
 
@@ -71,9 +77,11 @@ anyone who has it can sign an update every copy accepts.
 
 ## Cutting a release
 
-Add the version's section to `CHANGELOG.md` under `## X.Y.Z — <date>` and
-commit it: it becomes the GitHub release notes and the text in Sparkle's
-update window. Then, from a clean `main` in step with `origin/main`:
+Prepare the notes under `## X.Y.Z — Unreleased` in `CHANGELOG.md`.
+`--notes` previews that section without signing or publishing. For the
+owner's release, replace `Unreleased` with the publication date and land it
+before publishing from a clean `main` in step with `origin/main`.
+Even `--dry-run` submits a build to Apple for notarization.
 
 ```bash
 Scripts/release.sh X.Y.Z --notes     # the notes it would publish
@@ -95,11 +103,17 @@ another notarytool profile. It then:
 3. zips it as `feed/Lyte-X.Y.Z.zip` beside its notes, and copies it to
    `Lyte.zip`, the one name `install.sh` fetches from
    `releases/latest/download/`;
-4. writes `appcast.xml` with Sparkle's `generate_appcast --account lyte`,
-   and stops if an enclosure came out without its EdDSA signature or the
-   feed without notes;
-5. creates the release as a draft with both zips and the feed, pushes an
-   annotated tag `vX.Y.Z`, and publishes the draft as the latest release.
+4. generates `appcast.xml`, checks enclosure signatures and release notes,
+   signs the feed itself with `sign_update` and verifies it locally.
+5. creates a draft with both zips and the feed, pushes the annotated
+   `vX.Y.Z` tag and publishes the draft as the latest release.
+6. downloads the published feed and verifies its signature. A failure here
+   produces a warning **after publication**. Check the public asset before proceeding
+   with the cask or enforcing signed feeds on clients.
+
+The planned 0.7.2 release starts signing the feed. Only after the public
+feed verifies should a subsequent release require it
+([0.7.3 plan](../TODO.md#security-and-pairing)).
 
 A failure before the tag is pushed deletes the draft and the local tag. If
 only publishing the pushed draft fails, the script prints the `gh release
@@ -107,7 +121,7 @@ edit … --draft=false --latest --verify-tag` that finishes it.
 
 Then update the cask (`version` and `sha256` of `Lyte-X.Y.Z.zip`) in
 `shreeve/homebrew-tap` and land it as a pull request. Installed copies need
-nothing: they find the release on their next daily check.
+nothing if they have automatic checks enabled.
 
 ## The cask
 

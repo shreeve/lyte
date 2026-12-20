@@ -230,6 +230,10 @@ Scripts/Tests/test-hermetic-linkage.sh \
     "$ci_app/Contents/MacOS/Lyte" \
     "$ci_app/Contents/MacOS/lyte-helperd"
 
+echo "==> signed diagnostic app without update configuration"
+LYTE_APP_DESTINATION="$ci_app" Scripts/make-app.sh --diagnostics release
+Scripts/Tests/test-app-packaging.sh --diagnostics "$ci_app" "$ci_app_root"
+
 echo "toolchain legs run: ${ran_legs:-none}"
 # The package suites inherit the environment: LYTE_HARDWARE_TESTS=1 runs the
 # tests that drive this machine's real devices.

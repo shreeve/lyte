@@ -14,8 +14,9 @@ clock); do not read them as the current contract.
 
 ## Principles
 
-- One protocol over plain UDP datagrams. No QUIC, RTP, GameStream or
-  plaintext mode.
+- The native path uses UDP. In the [browser path](BROWSER.md#viewer)
+  WebTransport over QUIC carries each datagram to Janus, which forwards
+  it over UDP. Both endpoints use the same Lyte-UDP wire format.
 - Every datagram after the handshake is sealed with ChaCha20-Poly1305; the
   envelope header is the AAD.
 - Feature messages are capability-negotiated, session-scoped,
@@ -170,7 +171,9 @@ submits exactly six ASCII digits (`PairingPin.normalize` strips spaces and
 hyphens and refuses every other digit form). Messages: 0x0B share A, 0x0C
 share B + tag, 0x0D confirm, 0x0E reject. Success pins both statics; later
 connects are plain Noise IK. Hosts admit unpaired clients unless started
-with `--require-paired` (see [TODO.md](../TODO.md)).
+with `--require-paired` (see [operator steps](OPERATIONS.md#pairing-a-client)).
+The native client retains its key across dials. The browser supplies a
+new client key on each dial, including a reconnect.
 
 Pinned by `pairing-v1.json` (draft-irtf-cfrg-cpace-21 vectors, pinned runs,
 the message codecs).

@@ -10,9 +10,9 @@ this page owns the current state.
 **Status: a working viewer and a proof harness.** The [viewer](#viewer)
 (`viewer.html`) streams a real host's Direct Eye desktop, audio and input
 in Chrome with nothing installed, through a [Janus relay](#live-setup-janus-relay)
-beside the host; Noise runs end to end between the page's WASM and
-`lyte-host`, and the relay carries only ciphertext. That path is proven
-live by hand, not by a gate. The gates drive the scripted proof harness
+beside the host. Noise protects desktop traffic end to end between the
+page's WASM and `lyte-host`. That path has been tested by hand.
+The separate, optional Chrome smoke drives the scripted proof harness
 (`index.html`): a complete control, video, audio, input and clipboard
 session against `lyte-control-peer`, a DRM-free test peer that replays
 the frozen video corpus and an Opus tone. The viewer is not yet a finished
@@ -139,8 +139,9 @@ The smoke's PASS lines and what each asserts are listed in
 [TESTING.md](TESTING.md#browser-smoke--browserscriptssmoke-chromesh). The
 Browser package's native tests run in the macOS and pup gates (off macOS
 the manifest keeps only `LyteClientBrowserCore` and its suite, so Linux
-never resolves JavaScriptKit); the WASM build runs in the macOS gate when
-the toolchain is installed. Neither needs Chrome.
+never resolves JavaScriptKit). The macOS gate also builds WASM, runs Wire
+under wasmtime and runs the Node page tests. Missing tools fail that gate
+unless explicitly skipped. None of these steps launches Chrome.
 
 With `--serve` the script also writes `lyte-viewer.json` for its own
 sidecar and peer, so `http://127.0.0.1:8765/viewer.html` runs the viewer
@@ -148,6 +149,18 @@ against the corpus replay. The harness always starts its own local peer;
 a real host is reached through the viewer and a relay beside it.
 
 ## Viewer
+
+**Trusted LAN only.** The page gets its code, host public key and relay
+configuration from the serving origin. Trusting that origin is part of
+trusting the client. Anyone able to fetch the config can read it. Never
+publish a PIN there or expose the default setup to the Internet.
+
+`BrowserControlSession` generates a fresh client key on every dial,
+including reconnects. Without a PIN, the viewer depends on a host that
+allows unpaired clients. A successful PIN exchange does not give the next
+browser session a reusable client key. Keep enforcement enabled on hosts
+that require it. See [pairing](OPERATIONS.md#pairing-a-client) and
+[the browser backlog](../TODO.md#browser).
 
 `viewer.html` is the daily-driver entry: on load it fetches
 `lyte-viewer.json` from its own origin, dials the relay, and shows the
@@ -168,8 +181,7 @@ keeps the config's `relayUrl` and `serverCertificateHashes`.
 {
   "relayUrl": "https://desk.example.com/lyte",
   "hostStaticPublicKeyHex": "<64 hex digits: the host's Noise static public key>",
-  "serverCertificateHashes": ["<SHA-256 of the relay's certificate, hex or base64>"],
-  "pin": "246810"
+  "serverCertificateHashes": ["<SHA-256 of the relay's certificate, hex or base64>"]
 }
 ```
 
@@ -178,7 +190,7 @@ keeps the config's `relayUrl` and `serverCertificateHashes`.
 | `relayUrl` | yes | The WebTransport relay, `https:`; a path (`"/lyte"`) resolves against the page's origin |
 | `hostStaticPublicKeyHex` | yes | The host's Noise static public key, 64 hex digits: the `noise: host static public key …` line `lyte-host` logs at start ([OPERATIONS.md](OPERATIONS.md)) |
 | `serverCertificateHashes` | no | One string or a list: 64 hex digits (colons allowed) or base64/base64url of 32 bytes. Only for a relay with a self-signed certificate (Chrome caps those at 14 days); omit it for a CA-trusted relay, and the page then omits `serverCertificateHashes` from the WebTransport options |
-| `pin` | no | Pair with this PIN; omitted or empty, the viewer connects unpaired, which a host that does not require pairing admits |
+| `pin` | no | For an isolated pairing fixture only. Omitted or empty means an unpaired dial. |
 
 Behavior:
 
@@ -213,8 +225,8 @@ What a relay host (Janus) serves on the page's origin, from
 
 `corpus/`, `index.html`, `session-proof.js`, the `*.d.ts` and
 `package.json` files, and the harness's `control-peer.json` and
-`wt-sidecar.json` are not needed. Serving all of `.serve/` except
-`corpus/` works too. No cross-origin isolation headers are required. The
+`wt-sidecar.json` are not needed. Stage only the viewer assets and your
+own configuration. No cross-origin isolation headers are required. The
 relay itself accepts WebTransport over HTTP/3 at `relayUrl`, carries each
 datagram opaquely to the host's UDP port and back, one UDP socket per
 WebTransport session, as `lyte-wt-sidecar` does.
@@ -229,8 +241,15 @@ WebTransport over HTTP/3 on UDP 443, relays every datagram byte-exact to
 one UDP target fixed in its config, gives each session its own connected
 UDP socket (a stable source port for the host, closed when the session
 ends), and never batches, splits or reorders. Admission is Host, SNI,
-path, a required `Origin` and a small session cap; authentication stays
-end to end in Noise. The Node sidecar remains the harness's test relay.
+path, a required `Origin` and a session cap. On a Janus auth-gated site
+the descriptor URL also carries a single-use ticket valid for 60 seconds.
+That ticket admits a WebTransport connection. Host pairing remains a
+separate check. The Node sidecar remains the harness's test relay.
+
+Janus's [WebTransport contract](https://github.com/shreeve/janus/blob/main/docs/20260928-200621-capability-webtransport.md)
+defines routes in the Caddyfile. `GET /1.0/webtransport` reports counters
+only. There is no API for registering a new UDP destination. The sample
+below uses a trusted LAN without an authentication gate.
 
 One Janus site serves the viewer and the relay route on the same origin:
 

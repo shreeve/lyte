@@ -5,6 +5,12 @@ work: [HANDOFF.md](HANDOFF.md). Deferred work: [TODO.md](TODO.md). How the
 code is laid out today: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Git
 owns completed history; do not write it into these files.
 
+Start with [HANDOFF.md](HANDOFF.md), then check `git status -sb` and the
+current diff. Use the [catalog](docs/README.md) to find the living contract
+and any binding decisions before editing. Read [TESTING.md](docs/TESTING.md)
+before running gates and [OPERATIONS.md](docs/OPERATIONS.md) before using pup.
+Proposals describe options. Only an accepted decision changes the rules.
+
 ## System identity
 
 Lyte is an MIT-licensed remote-desktop system whose macOS client and Linux
@@ -13,6 +19,10 @@ There is no Sunshine, Moonlight, GameStream, RTSP, RTP, VNC or RDP
 compatibility path ([decision](docs/decisions/20260720-215100-lyte-udp-decision.md)).
 The current wire contract is [docs/PROTOCOL.md](docs/PROTOCOL.md) backed by
 the vectors in `Wire/Vectors/`; the dated pillar documents are history.
+The native app connects directly. The [browser viewer](docs/BROWSER.md)
+uses WebTransport to Janus, which forwards each datagram to a fixed UDP
+target. Both use the same Noise session. The host defaults to allowing
+unpaired clients. Keep the current setup on trusted networks.
 
 ## Package ownership
 
@@ -43,7 +53,7 @@ owns which concept, target by target, is
   `LyteDiagnosticEntryPoints`) obeys the benchmark and witness
   environment. Sparkle ([docs/RELEASING.md](docs/RELEASING.md)) is the app
   target's only third-party dependency: nothing below the app imports it,
-  and only a release bundle starts it.
+  and development and release apps start it. Diagnostic bundles skip it.
 - **`Browser/` — `LyteClientBrowser`:** `LyteClientBrowserCore` is sans-IO
   over the shared cores. Page JavaScript owns browser IO (WebTransport,
   WebCodecs, WebGPU, the AudioWorklet ring, DOM input) and never
@@ -136,17 +146,16 @@ Operational detail and the reasons behind each rule:
 - Impair only with `Scripts/netem/port-netem.sh`, scoped to one Lyte flow,
   and remove it after the run. Live benchmarks and netem runs need the
   owner's go-ahead.
-- Do not run a benchmark while the owner's interactive app is open: the
-  diagnostic build is published to the same `.build/Lyte.app` with the
-  same bundle identity.
+- Quit Lyte before a benchmark, including any installed copy. The
+  diagnostic app at `.build/Lyte.app` shares its bundle identity with
+  the installed app. The macOS gate packages in an isolated directory.
 - Do not deploy to or restart the standing service without the owner's
   go-ahead; deploys use `Host/Scripts/deploy-host.sh` as documented in
   [docs/OPERATIONS.md](docs/OPERATIONS.md#deploy-and-roll-back).
 
 ## Change discipline
 
-- Start from [HANDOFF.md](HANDOFF.md); keep it accurate as live state
-  changes.
+- Keep [HANDOFF.md](HANDOFF.md) accurate as live state changes.
 - Preserve unrelated user changes in a dirty worktree.
 - Stage by path (`git add Wire/`, `git add AGENTS.md HANDOFF.md`). Never
   `git add -A`.
