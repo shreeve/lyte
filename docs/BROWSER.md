@@ -113,16 +113,20 @@ Behavior the proof exercises today:
 
 Toolchain: swiftly with Swift 6.3.3 and the `swift-6.3.3-RELEASE_wasm` SDK
 (pins and install commands: `Scripts/lib/wasm-toolchain.sh`), Google
-Chrome with a GPU, Node 24 or 26, and `openssl`.
+Chrome with a GPU, Node 24 or 26, and OpenSSL 3. See
+[smoke prerequisites](TESTING.md#browser-smoke--browserscriptssmoke-chromesh)
+if the sidecar reports `TlsFail` with macOS LibreSSL.
 
 ```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"  # Homebrew OpenSSL 3
 Browser/Scripts/build.sh     # WASM + page + corpus staged in Browser/.serve/
 node Browser/Scripts/smoke.mjs --serve  # http://127.0.0.1:8765/ with control peer + sidecar
 # open the URL in Chrome; Connect and Re-run work repeatedly;
 # /viewer.html runs the viewer against the same peer
 
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  Browser/Scripts/smoke-chrome.sh   # headless proof; rebuilds first
+# Stop the interactive server with Ctrl-C before running the headless proof.
+Browser/Scripts/smoke-chrome.sh
 ```
 
 `smoke.mjs` builds `lyte-control-peer`, starts it on a fresh loopback UDP
@@ -221,7 +225,7 @@ What a relay host (Janus) serves on the page's origin, from
 | `index.js`, `instantiate.js`, `runtime.js`, `platforms/browser.js` (PackageToJS) | `text/javascript` |
 | `vendor/browser_wasi_shim/*.js` | `text/javascript` |
 | `LyteClientBrowser.wasm` | `application/wasm` (streaming compile needs it) |
-| `lyte-viewer.json` | `application/json`, not cached (the relay's own config, not in `.serve/`) |
+| `lyte-viewer.json` | `application/json`, uncached. Supply the site's own configuration. The `--serve` harness writes a local fixture with a PIN, which must stay local. |
 
 `corpus/`, `index.html`, `session-proof.js`, the `*.d.ts` and
 `package.json` files, and the harness's `control-peer.json` and

@@ -49,31 +49,22 @@ neither `SUFeedURL` nor `SUPublicEDKey`.
 
 ## One-time setup
 
-**The Developer ID and notarization** are shared with Transfer: the
-Developer ID Application certificate of team `SD6N7Z8P9P` in the login
-keychain, and the notarytool keychain profile `notary-tool`. Setup and
-recovery are in Transfer's `docs/RELEASING.md`. Check:
+**Release credentials belong to the owner.** The release script expects
+the Developer ID Application certificate of team `SD6N7Z8P9P` in the login
+keychain and a notarytool keychain profile named `notary-tool`. The
+owner can verify both with these commands.
 
 ```bash
 security find-identity -v -p codesigning   # lists "Developer ID Application: Steve Shreeve (SD6N7Z8P9P)"
 xcrun notarytool history --keychain-profile notary-tool
 ```
 
-**The update key** is Lyte's own, under the keychain account `lyte` (Transfer
-uses the default account; never mix them). Sparkle's tools are in
-`.build/artifacts/sparkle/Sparkle/bin` after any `Scripts/make-app.sh`.
-
-```bash
-bin=.build/artifacts/sparkle/Sparkle/bin
-$bin/generate_keys --account lyte                                   # creates the key, prints the public half
-$bin/generate_keys --account lyte -p > Client/Updates/sparkle-public-key.txt
-$bin/generate_keys --account lyte -x /tmp/lyte-sparkle-key           # export a backup
-```
-
-Commit `Client/Updates/sparkle-public-key.txt`. Put the exported private key
-in a password manager and delete the file. Losing it strands every installed
-copy on its version, since a copy trusts only the key it shipped with;
-anyone who has it can sign an update every copy accepts.
+**The update key** belongs to the keychain account `lyte`. Development
+builds need only the public half in `Client/Updates/sparkle-public-key.txt`.
+The release script checks that the update key matches that file.
+On a new release machine the owner restores the original key from secure
+backup. Do not generate a replacement or overwrite the committed key to
+resolve a mismatch. Existing installations trust the original public key.
 
 ## Cutting a release
 
@@ -135,7 +126,7 @@ an install into a scratch `--appdir`) before its pull request lands.
 
 ```ruby
 cask "lyte" do
-  version "0.6.0"
+  version "X.Y.Z" # substitute the published version
   sha256 "…"
 
   url "https://github.com/shreeve/lyte/releases/download/v#{version}/Lyte-#{version}.zip"

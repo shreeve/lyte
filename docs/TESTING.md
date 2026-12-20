@@ -22,7 +22,7 @@ run by hand.
   Mac the pinned toolchain cannot compile against the macOS 27 SDK; the
   helper selects an older installed SDK or honors `SDKROOT`.
 - **Browser smoke (optional):** Google Chrome, a GPU, Node 24 or 26,
-  `openssl`, and network access for the sidecar's first `npm ci` of
+  OpenSSL 3 on `PATH`, and network access for the sidecar's first `npm ci` of
   `rwebtransport` under `Browser/Harness/`.
 - **Python analyzer tests:** Python 3.9 or later (the gate builds a venv
   in `.build/ci-python` from `Scripts/requirements.txt`: NumPy 2, the
@@ -225,7 +225,16 @@ Browser/Scripts/build.sh      # LyteClientBrowser.wasm + page staged in Browser/
 
 ## Browser smoke — `Browser/Scripts/smoke-chrome.sh`
 
-Not part of either gate. It always rebuilds, starts `lyte-control-peer
+Run separately from the two deterministic gates. On the reference Mac,
+`/usr/bin/openssl` reports LibreSSL 3.3.6. The sidecar failed to load
+its generated certificate with `TlsFail`. The same smoke passed with
+Homebrew OpenSSL 3. With `openssl@3` installed, use a command-local path.
+
+```sh
+PATH="$(brew --prefix openssl@3)/bin:$PATH" Browser/Scripts/smoke-chrome.sh
+```
+
+The smoke always rebuilds, starts `lyte-control-peer
 --emit-corpus` on a fresh loopback port (never 41151) behind
 `lyte-wt-sidecar --udp-peer`, and drives headless Chrome through the
 session proof. It passes when every line below is present (each PASS line continues with

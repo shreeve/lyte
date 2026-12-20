@@ -11,10 +11,11 @@ current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
   The owner handles dating and publishing it. Verify the public signed
   feed before requiring signatures in 0.7.3 ([release guide](docs/RELEASING.md)).
 - Interactive development builds now start Sparkle. Diagnostics omit both
-  updater keys. Local builds use `.build/Lyte.app`. The owner's Homebrew
+  updater keys. Local builds use `.build/Lyte.app`. On pop, Homebrew's
   0.7.1 is in `/Applications/Lyte.app`. Quit it before launching a local build.
 - Run `Scripts/CI/test-all-macos.sh` and `Scripts/CI/test-all-pup.sh` before
-  landing. Chrome smoke and live tests are separate. See [safety](AGENTS.md#safety).
+  landing. The separate [Chrome smoke](docs/TESTING.md#browser-smoke--browserscriptssmoke-chromesh)
+  uses OpenSSL 3. Live runs require approval under [safety](AGENTS.md#safety).
 
 ## Reference setup
 
