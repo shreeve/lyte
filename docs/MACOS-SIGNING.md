@@ -149,12 +149,18 @@ Scripts/make-app.sh             # release (default)
 Scripts/launch-app.sh
 ```
 
-Only `Scripts/make-app.sh --diagnostics release` builds a bundle whose
-signed Info.plist enables the diagnostic entry points (autoconnect, the
-benchmark driver); how the benchmark builds and restores it is in
-[TESTING.md](TESTING.md#live-benchmarks-pup).
+The default output is `.build/Lyte.app`. It shares a bundle identifier with
+the installed copy. Quit the installed app before launching a local build.
+Both `debug` and `release` configurations start Sparkle for interactive use.
+The `release` build configuration alone does not sign for distribution.
+See [RELEASING.md](RELEASING.md) for Developer ID and notarization.
 
-`make-app.sh` refuses to replace the bundle while any `Lyte` process is
+Passing `--diagnostics` enables autoconnect and the benchmark driver and
+omits the update feed and public key. See
+[TESTING.md](TESTING.md#live-benchmarks-pup) for how the benchmark restores
+the plain development build.
+
+`make-app.sh` refuses to replace the default bundle while any `Lyte` process is
 running, including its helper. Assembly and scripted launch share one
 non-waiting artifact lock, and publication checks process state again after
 the build. Quit the existing app first, build it completely, and use the

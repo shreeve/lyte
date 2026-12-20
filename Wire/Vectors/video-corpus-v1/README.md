@@ -5,6 +5,11 @@ Real Annex-B HEVC access units captured from the host's file-output path
 non-ratchet path). `../video-v1.json` packetizes these frames and pins
 each by sha256.
 
+This is historical capture provenance. The current Linux host uses
+[Direct Eye and VAAPI](../../../docs/ARCHITECTURE.md#host-linux).
+The [browser proof](../../../docs/BROWSER.md#run-it) replays the frozen
+prefix and does not exercise live capture.
+
 **Freeze policy** is the vector policy: committed corpus files never
 change. `video-v1.json` pins each referenced file by sha256 and the test
 suites fail loudly on drift. New material goes in a `video-corpus-v2/`.

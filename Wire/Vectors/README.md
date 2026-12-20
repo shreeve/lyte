@@ -35,7 +35,9 @@ swift run --package-path Wire lyte-wire-vectorgen <kind> <output-path>
 # kind: a registry entry's kind; the usage line lists them all
 ```
 
-`video` always reads the committed corpus, `video-corpus-v1/`.
+`video` always reads the [committed corpus](video-corpus-v1/README.md).
+Its capture stack describes the source of those bytes. See the
+[current host pipeline](../../docs/ARCHITECTURE.md#host-linux) for live encoding.
 
 **Hand-computed anchors.** Builder output is anchored against bytes
 computed by hand in each codec's tests — `EnvelopeTests`/`FecFieldTests`,

@@ -113,11 +113,8 @@ SHORT_VERSION="$(git describe --tags --abbrev=0 \
   --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed 's/^v//')"
 printf '%s\n' "$SHORT_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
   || SHORT_VERSION=0.0.0
-# A release (Scripts/release.sh) sets LYTE_RELEASE_VERSION=X.Y.Z: it becomes
-# the version people see, and only a release bundle carries the update feed
-# and key, so a development build never checks for updates. Sparkle orders
-# updates by CFBundleVersion, the increasing build number above.
-SPARKLE_KEYS=""
+# Release packaging supplies the display version. Sparkle compares the
+# increasing numeric build number in both local and release bundles.
 if [ -n "${LYTE_RELEASE_VERSION:-}" ]; then
   if ! printf '%s\n' "$LYTE_RELEASE_VERSION" \
       | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -125,8 +122,11 @@ if [ -n "${LYTE_RELEASE_VERSION:-}" ]; then
     exit 1
   fi
   SHORT_VERSION="$LYTE_RELEASE_VERSION"
+fi
+SPARKLE_KEYS=""
+if [ "$DIAGNOSTICS" -eq 0 ]; then
   if [ ! -s Client/Updates/sparkle-public-key.txt ]; then
-    echo "error: a release needs Client/Updates/sparkle-public-key.txt (docs/RELEASING.md)" >&2
+    echo "error: the updater needs Client/Updates/sparkle-public-key.txt (docs/RELEASING.md)" >&2
     exit 1
   fi
   SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < Client/Updates/sparkle-public-key.txt)"

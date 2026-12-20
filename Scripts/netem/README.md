@@ -1,5 +1,10 @@
 # Netem rig
 
+Live impairment requires the owner's approval under
+[AGENTS.md](../../AGENTS.md#safety). Neither deterministic gate runs
+the live benchmark. See [the runbook](../../docs/TESTING.md#live-benchmarks-pup)
+for prerequisites and [cleanup rules](../../docs/OPERATIONS.md#safety).
+
 Impairment tooling for the measured gates. Everything here is scoped so
 nothing else on the box is impaired: one IPv4 UDP flow enters netem and all
 other traffic keeps the interface's normal `fq_codel` behavior.

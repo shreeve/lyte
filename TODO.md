@@ -8,6 +8,9 @@ live state: [HANDOFF.md](HANDOFF.md).
 - **Enforce pairing (owner: before 1.0).** The standing conf does not pass
   `--require-paired`, so any client that knows the host's public key gets a
   full session, and `--pair` admits the connecting client before it pairs.
+  Test that unknown clients cannot get desktop access before confirmation,
+  failed or expired attempts leave trust unchanged, and paired clients can
+  reconnect. Coordinate this change with browser identity below.
   Wanted: require-paired by default, and a pairing arm inside the running
   service (a signal or control socket that mints a PIN) instead of stop,
   hand-run, restart.
@@ -76,6 +79,11 @@ live state: [HANDOFF.md](HANDOFF.md).
 
 ## Browser
 
+- **Persistent pairing.** `BrowserControlSession` creates a new identity
+  on every dial. Define browser storage, origin trust, forget/revoke and
+  private browsing behavior before making pairing mandatory. Test reload
+  and reconnect against a host requiring pairing. Keep PINs out of served
+  configuration for real deployments.
 - **Daily-driver browser client.** The viewer streams a real host
   through a Janus relay ([BROWSER.md](docs/BROWSER.md#live-setup-janus-relay)),
   proven live by hand. Remaining:
@@ -89,8 +97,9 @@ live state: [HANDOFF.md](HANDOFF.md).
   - A gate that drives the viewer in Chrome against a real host or relay.
   - Safari, and product composition (`LyteBrowserApp`). Do not scaffold
     empty `Applications/` stubs before composition earns them.
-  - `lyte-host` registering its relay route with Janus over `/1.0`,
-    instead of a hand-written site block.
+  - Simplify site provisioning. Janus configures fixed UDP targets in
+    the Caddyfile. `GET /1.0/webtransport` exposes counters only.
+    Evaluate generating a site fragment before proposing an API change.
 - **Browser underrun books.** The page's worklet ring
   (`Browser/Page/audio-ring-worklet.js`) books every silent frame as
   underrun, including before the first audio and under an announced
@@ -124,6 +133,15 @@ live state: [HANDOFF.md](HANDOFF.md).
 
 ## Product
 
+- **Managed remote access (proposal).** Review the
+  [Director and Relay design](docs/REMOTE-ACCESS.md#open-decisions) before
+  scheduling any service or protocol changes.
+- **Reference rig decisions.** The owner decides whether to hide the
+  seconds clock on pup for idle measurements (the September 29 snapshot
+  recorded 8 kbps upstream and about 46 kbps downstream, with clock
+  damage preventing quiet video) and whether to evaluate two
+  parity shards for a single data shard. Keep the current FEC policy
+  until there is a ruling and fresh evidence.
 - **Posture refinements:** an Opus DTX warm rung, DSP fades, and the 2–5 s
   instant-replay ring remain demand-gated. The video cushion stays
   automatic under the Conductor; it is not deferred UI work.

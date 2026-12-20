@@ -78,8 +78,9 @@ pre-XDG leftovers ([OPERATIONS.md](../docs/OPERATIONS.md#pre-xdg-leftovers)).
 
 ## 2. The service
 
-Run as the seat user — not with `sudo`; the installer escalates only to
-install the unit and call `systemctl`:
+Run as the seat user. The installer and deploy script use `sudo` for
+root-owned binaries and links, notices, the initial configuration, the
+systemd unit and service management. User directories stay user-owned.
 
 ```sh
 Host/Scripts/install-host.sh                          # stage + install the current release build
@@ -110,7 +111,10 @@ Before the first start, check the seeded `--advertise-interface` in
 `/etc/lyte/host.conf`: the installer seeds `LYTE_ADVERTISE_INTERFACE`
 when set, else the first wired (`en*` or `eth*`) interface it finds, and
 prints it; `CHANGE_ME` means it found none. Clients find the host over mDNS
-only on that interface.
+only on that interface. Keep the host on a trusted network while setting
+up. The seed allows unpaired clients that know the public key. After
+[pairing](../docs/OPERATIONS.md#pairing-a-client), add `--require-paired`
+to `LYTE_HOST_ARGS` to restrict the service to paired clients.
 
 ```sh
 sudo systemctl start lyte-host

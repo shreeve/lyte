@@ -12,19 +12,26 @@ section applies to any installed host. Fresh-machine installation is in
 | Machine | Role | Facts |
 |---|---|---|
 | `pup` | Linux reference host | Ubuntu 26.04; Intel Meteor Lake GPU drives the panel (Direct Eye and VAAPI run there); RTX 4050 with no attached connectors. Wi-Fi only: `10.0.0.249` on `wlp0s20f3`, where the service advertises (the wired leg, `10.0.0.232` on `enxf8e43b7ede7c`, is absent). avahi advertises IPv4 only ([name resolution](#name-resolution-ipv4-only)). Swift 6.1.2 at `/usr/local/bin/swift`. `ssh pup`. |
-| the Mac | client and development machine | Xcode, the signing identity, `.build/Lyte.app` (the owner's interactive app) |
+| the Mac | client and development machine | Homebrew installs `/Applications/Lyte.app`. Local builds use `.build/Lyte.app`. Both share a bundle identifier. See [HANDOFF.md](../HANDOFF.md) for the current installation. |
 
 The standing host is `lyte-host.service` on UDP **41151**, advertised over
 mDNS on the interface named by `--advertise-interface` in its `host.conf`.
 When that interface is down, discovery finds nothing: `Lyte.app` still
 lists a paired host as "last seen at address:port" and dials that pinned
-address, but an unpaired host is reachable only by mDNS or `lyte-cli`.
+address. For a new address, type a hostname or IPv4 address and optional
+`:port` in the connection window. Choose an existing pairing or **Pair a
+New Host…**. The CLI also supports direct connections.
 Point `--advertise-interface` at a live interface and restart the
 service:
 
 ```sh
 ssh pup "sudo sed -i 's/--advertise-interface [^ ]*/--advertise-interface <iface>/' /etc/lyte/host.conf && sudo systemctl restart lyte-host"
 ```
+
+On pup the operator retained the old unit in
+`~/lyte-root-migration-20260928T191035Z` and the earlier user-local
+versions. Preserve these recovery files. Use the normal
+[version rollback](#deploy-and-roll-back) for current deployments.
 
 `lyte-cli wire-view 0 --host <address> --host-port 41151 --host-key <key>`
 dials an address directly without discovery (`0` binds a free local port).
@@ -61,10 +68,10 @@ ssh pup 'sudo cp -p /etc/avahi/avahi-daemon.conf.pre-ipv4only /etc/avahi/avahi-d
 
 `Host/Scripts/setup-host.sh` flags a host whose avahi still advertises IPv6.
 
-**Agents on the Mac:** a sandboxed agent shell cannot reach pup: `ssh pup`
-fails with `No route to host` because macOS Local Network privacy blocks
-the sandbox, not the network. Run ssh, rsync and the pup gate outside the
-sandbox.
+**Agents on the Mac.** Verify `ssh pup` from the shell running the gate.
+If it reports `No route to host`, check the network, SSH alias and macOS
+Local Network permission for that shell. Use an authorized environment
+that can reach the reference host.
 
 ## Build on pup
 
@@ -151,8 +158,10 @@ lifecycle lines are in `sudo journalctl -u lyte-host`.
 
 ## Pairing a client
 
-Pairing needs a one-session host that prints the PIN, so the service is
-stopped for the duration:
+These steps are for the operator of an installed host on a trusted network.
+They interrupt the service and change pairing state. Agents must follow
+[the standing rig rules](../AGENTS.md#safety) on pup. Pairing needs a
+one-session host that prints the PIN. Keep the PIN private.
 
 ```sh
 sudo systemctl stop lyte-host
@@ -177,8 +186,15 @@ The client sends a `shuttingDown` teardown as soon as the PIN exchange
 completes, and the `--pair` host exits on it. Afterwards remove the
 capability and start the service as above.
 
-The standing conf does not pass `--require-paired`, so the service admits
-any client that knows the host's public key (deferred: [TODO.md](../TODO.md)).
+**Enforce pairing separately.** Pairing records keys. The default service
+still admits unpaired clients that know the host public key. Once at least
+one client is paired, the operator can add `--require-paired` to the existing
+`LYTE_HOST_ARGS` in `/etc/lyte/host.conf` and restart the service. An empty
+keystore or combining that flag with `--pair` prevents startup. Verify the
+paired client reconnects before relying on remote access. A fresh browser
+dial lacks a persistent pairing ([viewer limits](BROWSER.md#viewer)).
+The reference setup currently relies on a trusted LAN. See
+[deferred work](../TODO.md#security-and-pairing).
 
 ## Safety
 
@@ -220,7 +236,7 @@ why they hold and how the tools enforce them.
   `lyte-host.service` does not own; 41151 additionally needs
   `LYTE_BENCHMARK_ALLOW_STANDING_PORT=1`.
 - **Benchmarks.** `Scripts/benchmark-app.sh` publishes its diagnostic
-  build to the owner's `.build/Lyte.app` under the same bundle identity,
+  build to `.build/Lyte.app` under the installed app's bundle identity,
   refuses to start while any Lyte process runs, and restores the plain
   app when it exits ([TESTING.md](TESTING.md#live-benchmarks-pup)). Its
   `handshake-only` leg restarts the standing service.
@@ -236,7 +252,7 @@ copied from `~/.config/lyte-host/` once (0600, verified byte-for-byte).
 | Path | What it was | Removal |
 |---|---|---|
 | `~/.config/lyte-host/{noise_static.key,paired_clients}` | pre-XDG identity, kept as a read-only backup | owner's decision; the pup gate verifies it unchanged while present and tolerates its absence |
-| `/etc/lyte/lyte-host.conf` | pre-XDG knob file | `sudo rm /etc/lyte/lyte-host.conf && sudo rmdir /etc/lyte` |
+| `/etc/lyte/lyte-host.conf` | pre-XDG knob file | owner may remove this legacy file only. Keep the current `/etc/lyte/host.conf` and its directory. |
 | `/usr/local/bin/lyte-host` | pre-XDG installed binary | `sudo rm /usr/local/bin/lyte-host` |
 | `/tmp/lyte-host-session.log` | pre-XDG log (world-readable) | `rm -f /tmp/lyte-host-session.log` |
 | `~/.config/lyte-host/portal_token` | portal-era state, unused since the portal was removed | owner's decision |

@@ -109,6 +109,8 @@ Decision record: [postures](decisions/20260802-013946-postures-design.md).
 
 | Term | Meaning |
 |---|---|
-| sidecar | `lyte-wt-sidecar`: relays opaque datagrams between WebTransport and UDP |
+| viewer | `viewer.html` and `viewer.js` connect to one configured host and retry on disconnect |
+| Janus | Caddy module that serves the live viewer and relays WebTransport datagrams to a fixed UDP target |
+| sidecar | `lyte-wt-sidecar` is the Node relay for the local proof harness |
 | control peer | `lyte-control-peer`: a DRM-free `HostWire.Session` serving the browser proof |
 | session proof | The page's scripted run whose PASS lines the Chrome smoke checks |

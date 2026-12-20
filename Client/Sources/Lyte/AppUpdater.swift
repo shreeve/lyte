@@ -14,10 +14,8 @@ final class AppUpdater {
         startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
     private(set) var started = false
 
-    /// Only a bundle that carries a feed and a public key checks, and never
-    /// a diagnostic build: `make-app.sh` writes both only into release
-    /// bundles, so development builds stay silent, and a benchmark bundle
-    /// must not offer to replace itself mid-run.
+    /// Both development and release apps carry a feed and a public key.
+    /// Benchmark runs must stay free of update prompts.
     nonisolated static func shouldStart(info: [String: Any]?) -> Bool {
         guard let info,
               let key = info["SUPublicEDKey"] as? String, !key.isEmpty,

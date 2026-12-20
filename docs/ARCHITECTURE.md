@@ -158,16 +158,20 @@ TransportSender ─► feedback (chan 3), beacon echoes, input, IDR requests, AR
 ### Browser
 
 ```text
-Chrome WebTransport datagrams ◄─► lyte-wt-sidecar (opaque relay) ◄─► UDP peer
+Viewer: Chrome WebTransport ◄─► Janus webtransport ◄─► UDP lyte-host
+Proof:  Chrome WebTransport ◄─► lyte-wt-sidecar    ◄─► UDP lyte-control-peer
 page: session-pump.js ─► lyteBrowser.controlIngestBatch ─► BrowserControlSession
       ─► BrowserVideoPlayout (assemble, Conductor) ─► mediaTakeAnnexB ─► WebCodecs ─► WebGPU
       ─► BrowserAudioPlayout (AudioJitterBuffer) ─► audioPull ─► WebCodecs Opus ─► AudioWorklet ring
       DOM input ─► controlSendInput ─► sealed CTRL
 ```
 
-The sidecar never sees plaintext: Noise and pairing run end to end between
-the WASM initiator and the host. See [BROWSER.md](BROWSER.md) for what the
-browser path proves today.
+Both paths carry one Lyte datagram per WebTransport datagram. Noise
+terminates in the WASM initiator and the UDP peer. The page loads its
+target and host key from the serving origin. Each browser session generates
+a new client key. See [BROWSER.md](BROWSER.md#viewer) for the limits of
+this trust model. The [remote access proposal](REMOTE-ACCESS.md) is outside
+the current package graph.
 
 ## Thread and queue ownership
 

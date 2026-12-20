@@ -22,9 +22,12 @@ staged Linux host image carries the applicable notices under
 gates pin the exact file set and verify every byte. A raw local development
 executable is not a distributable archive.
 
-## Browser proof and development tooling
+## Browser viewer, proof and development tooling
 
-Not part of the macOS app or the Linux host image.
+These components are separate from the macOS app and Linux host image.
+The [Janus site](BROWSER.md#live-setup-janus-relay) is deployed independently.
+The Node sidecar is used by the local harness. The viewer uses the WASM
+bridge and the vendored browser shim.
 
 | Component | Use | License and source |
 |---|---|---|

@@ -264,6 +264,16 @@ if make_app diagnostic-live -- --diagnostics release; then
 fi
 grep -Fq 'fake swift reached' "$test_root/diagnostic-live.stderr"
 
+# Diagnostics need no feed key. An interactive build must fail before the
+# compiler if its key is missing, then reach the compiler with the key.
+if make_app missing-key -- debug; then
+    fail "make-app accepted an interactive build without a public key"
+fi
+grep -Fq 'the updater needs Client/Updates/sparkle-public-key.txt' \
+    "$test_root/missing-key.stderr"
+mkdir -p "$fake_root/Client/Updates"
+cp "$repo_root/Client/Updates/sparkle-public-key.txt" "$fake_root/Client/Updates/"
+
 # An exported LYTE_APP_DIAGNOSTICS=1 (the owner's shell, the macOS gate)
 # selects nothing, and says so.
 if make_app inherited LYTE_APP_DIAGNOSTICS=1 -- release; then

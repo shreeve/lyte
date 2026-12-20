@@ -8,7 +8,8 @@ run by hand.
 
 ## Requirements
 
-- **macOS:** full Xcode. Command Line Tools lack XCTest, so export
+- **macOS:** full Git history and tags for app versioning, a
+  [signing identity](MACOS-SIGNING.md), and full Xcode. Command Line Tools lack XCTest, so export
   `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (the gate
   defaults to `/Applications/Xcode.app`).
 - **pup:** Swift 6.1.2 at `/usr/local/bin/swift` and the `LD_LIBRARY_PATH`
@@ -19,9 +20,9 @@ run by hand.
   `LYTE_GATE_ALLOW_SKIP=1`. Pins
   and install commands: `Scripts/lib/wasm-toolchain.sh`. On an Xcode 27
   Mac the pinned toolchain cannot compile against the macOS 27 SDK; the
-  lib selects an older installed SDK, or honor `SDKROOT`.
+  helper selects an older installed SDK or honors `SDKROOT`.
 - **Browser smoke (optional):** Google Chrome, a GPU, Node 24 or 26,
-  `openssl`, and network access for the sidecar's first `npm ci` of
+  OpenSSL 3 on `PATH`, and network access for the sidecar's first `npm ci` of
   `rwebtransport` under `Browser/Harness/`.
 - **Python analyzer tests:** Python 3.9 or later (the gate builds a venv
   in `.build/ci-python` from `Scripts/requirements.txt`: NumPy 2, the
@@ -47,9 +48,9 @@ swift test --package-path SystemTests --scratch-path SystemTests/.build -Xswiftc
 swift test --package-path Browser     --scratch-path Browser/.build     -Xswiftc -warnings-as-errors
 ```
 
-Never test or clean Client with its scratch path at the repository root
-`.build` (only `Scripts/build-cli.sh` builds there): it holds the published
-`Lyte.app`, and `swift package clean` would delete it.
+Keep Client tests and cleans in `Client/.build`. Both `Scripts/build-cli.sh`
+and `Scripts/make-app.sh` build in the repository's root `.build`.
+Cleaning that directory deletes the local development bundle if present.
 
 Which suites to run after a change: the changed package, Common (its lints
 read every package's sources), and every package that depends on the
@@ -155,11 +156,15 @@ In order:
    then `test-app-identity.sh`.
 7. **Signed debug CLI:** `Scripts/build-cli.sh debug`,
    `codesign --verify --strict`, `test-hermetic-linkage.sh`.
-8. **Signed release app** into a temporary `.build/.lyte-ci-app.*`
+8. **Signed interactive app** in release configuration into a temporary `.build/.lyte-ci-app.*`
    destination, assembled twice (the bundle version must increase), then
    `test-app-packaging.sh`, `codesign --verify --strict` on the app, the
    app binary and `lyte-helperd`, and `test-hermetic-linkage.sh`. The
-   owner's `.build/Lyte.app` is never touched.
+   packaging check requires the release feed URL and committed public key.
+9. **Signed diagnostic app** in that same temporary directory. The
+   `--diagnostics` packaging check requires diagnostic entry points and
+   rejects either updater key. Neither build replaces `.build/Lyte.app`
+   or the installed copy. The gate does not notarize or publish a release.
 
 The package suites inherit the environment, so
 `LYTE_HARDWARE_TESTS=1 Scripts/CI/test-all-macos.sh` also runs the
@@ -220,7 +225,16 @@ Browser/Scripts/build.sh      # LyteClientBrowser.wasm + page staged in Browser/
 
 ## Browser smoke — `Browser/Scripts/smoke-chrome.sh`
 
-Not part of either gate. It always rebuilds, starts `lyte-control-peer
+Run separately from the two deterministic gates. On the reference Mac,
+`/usr/bin/openssl` reports LibreSSL 3.3.6. The sidecar failed to load
+its generated certificate with `TlsFail`. The same smoke passed with
+Homebrew OpenSSL 3. With `openssl@3` installed, use a command-local path.
+
+```sh
+PATH="$(brew --prefix openssl@3)/bin:$PATH" Browser/Scripts/smoke-chrome.sh
+```
+
+The smoke always rebuilds, starts `lyte-control-peer
 --emit-corpus` on a fresh loopback port (never 41151) behind
 `lyte-wt-sidecar --udp-peer`, and drives headless Chrome through the
 session proof. It passes when every line below is present (each PASS line continues with

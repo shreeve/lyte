@@ -1,38 +1,40 @@
-# Lyte — handoff
+# Lyte handoff
 
-*Live resume point, 2026-09-29. Git owns completed history.*
+Reference snapshot, 2026-12-19. Start on `main`. Read [AGENTS.md](AGENTS.md),
+check `git status -sb`, then use the [catalog](docs/README.md) for the
+current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
 
-## Tip
+## Release and checks
 
-- `main` @ **#261**, pass 5 (root-owned host, clean audio start, signed
-  feed, browser viewer; Unreleased in [CHANGELOG.md](CHANGELOG.md)) on
-  **0.7.1**, the latest release. Install: `brew install --cask
-  shreeve/tap/lyte` or `Scripts/install.sh`.
-- Gates (`-warnings-as-errors`): Wire 476 (475 wasm32), Common 113, Host
-  398, Client 537, SystemTests 13, Browser 44 (+26 page); pup Host 468,
-  Client 167, Browser 44, Wire release 476 at 25,000 ARQ trials.
+- Latest published Mac app is **0.7.1**. [0.7.2](CHANGELOG.md) is
+  unreleased. Preview with `Scripts/release.sh 0.7.2 --notes`.
+  The owner handles dating and publishing it. Verify the public signed
+  feed before requiring signatures in 0.7.3 ([release guide](docs/RELEASING.md)).
+- Interactive development builds now start Sparkle. Diagnostics omit both
+  updater keys. Local builds use `.build/Lyte.app`. On pop, Homebrew's
+  0.7.1 is in `/Applications/Lyte.app`. Quit it before launching a local build.
+- Run `Scripts/CI/test-all-macos.sh` and `Scripts/CI/test-all-pup.sh` before
+  landing. The separate [Chrome smoke](docs/TESTING.md#browser-smoke--browserscriptssmoke-chromesh)
+  uses OpenSSL 3. Live runs require approval under [safety](AGENTS.md#safety).
 
-## Live rig
+## Reference setup
 
-- **pup** is on Wi-Fi only (`10.0.0.249`). Avahi publishes IPv4 only
-  (backup `/etc/avahi/avahi-daemon.conf.pre-ipv4only`). Identity
-  `~/.config/lyte/`; log `~/.local/state/lyte/host.log`.
-- `lyte-host.service` serves UDP **41151** from the root-owned
-  `/usr/local/lib/lyte/versions/578219f1366f` (#260's host, current for
-  pass 5; the only root-owned version), knobs in `/etc/lyte/host.conf`.
-  Undo the root move with the unit saved in
-  `~/lyte-root-migration-20260928T191035Z` (old `~/.local` versions kept).
-- **Browser:** Janus v1.19.0 runs as the user `janus.service` in `lan`
-  mode. Its site `~/.config/janus/sites/lyte.caddy` serves
-  `https://lyte.local/` from `~/lyte-www` (viewer staged by hand) and
-  relays `/lyte` to `udp/127.0.0.1:41151`.
-- **This Mac (pop)** is paired and runs Homebrew's 0.7.1 (Sparkle).
-- Still desktop: Mac → pup 8.0 kbps. pup → Mac is about 46 kbps because
-  pup's clock shows seconds, so the quiet ladder never engages.
+- `ssh pup` reaches the Wi-Fi host at `10.0.0.249`. Avahi uses IPv4.
+  `lyte-host.service` listens on UDP 41151. The installed link points to
+  `/usr/local/lib/lyte/versions/578219f1366f/lyte-host`. Keep the service,
+  `/etc/lyte/host.conf` and identity untouched. See [operations](docs/OPERATIONS.md).
+- Janus 1.19.0 runs as user service `janus.service`. The site in
+  `~/.config/janus/sites/lyte.caddy` serves `~/lyte-www` at `https://lyte.local/`
+  and relays `/lyte` to UDP 127.0.0.1:41151. Staging is manual.
+- Trusted LAN only. The default host admits unpaired clients. The viewer
+  generates a fresh identity per dial. One desktop session at a time.
 
-## Next
+## Next work
 
-1. Owner: release 0.7.2 (signed feed, #260's client, pass 5), then 0.7.3
-   (`SURequireSignedFeed`).
-2. Browser daily driver ([TODO.md](TODO.md#browser)). Owner calls: pup's
-   seconds clock, one-shard double parity, pup's sudo, pairing before 1.0.
+1. [Browser](TODO.md#browser). Start with an isolated reconnect test for
+   the viewer. Cover fresh identity and paired-only admission before
+   changing storage. See [viewer](docs/BROWSER.md#viewer) and [host pairing](TODO.md#security-and-pairing).
+2. Owner decisions include mandatory pairing before 1.0, sudo on pup,
+   its seconds clock and single-shard parity ([TODO](TODO.md#product)).
+3. [Remote access](docs/REMOTE-ACCESS.md) is a proposal awaiting review.
+   There is no managed service or dynamic Janus route API today.

@@ -101,9 +101,9 @@ states.
 
 - **Launch → connection window.** A new window lists the Lyte hosts
   discovery sees, plus paired hosts it does not see as "last seen at
-  address:port" (dialed at the pinned address). An unpaired host opens the
-  PIN sheet; a paired host connects directly to its desktop. There is no
-  intervening host-app catalog.
+  address:port" (dialed at the last known address). A typed address can
+  select a paired host or start pairing with the host key and PIN.
+  Trust follows the pinned key across address changes.
 - **The empty state is the gate.** Discovery, pairing, Local Network recovery,
   and retry all live inside the same window that becomes the stream.
 - **The control strip is a whisper.** It auto-hides around the stream and owns
@@ -132,3 +132,10 @@ states.
 - Secure Keyboard Entry (Actions menu, off by default) holds macOS secure
   input while a stream window is key, at the cost of password-manager
   autotype and text expanders.
+
+## D8. Remote access
+
+*Status: proposal.* The [remote access design](REMOTE-ACCESS.md)
+explores one inventory for local and remote computers. Today's native
+app uses Bonjour, saved pairings and typed addresses. The browser
+viewer loads one configured target per site.

@@ -4,16 +4,22 @@ User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
 Sparkle shows in the update window (`Scripts/release.sh`).
 
-## Unreleased
+## 0.7.2 — Unreleased
 
-- **Open the host's desktop in a browser.** Chrome or Edge shows the
+- **Updates in development builds.** Interactive builds from source now
+  use the same Sparkle feed and public key as release builds. Diagnostic
+  builds skip update checks. The release tool signs the feed document and
+  verifies it before and after publication.
+
+- **Try the browser viewer on a trusted LAN.** The Chrome viewer shows the
   desktop, plays its audio and sends keyboard and mouse with nothing
   installed, through a WebTransport relay beside the host (Janus v1.19.0's
-  `webtransport` route). Encryption still runs end to end between the page
-  and the host; the relay carries only ciphertext. Setup:
-  [docs/BROWSER.md](docs/BROWSER.md#live-setup-janus-relay). A host's
-  mDNS name must resolve IPv4-only for a browser to reach it, and
-  `setup-host.sh` now flags one that also advertises IPv6.
+  `webtransport` route). Desktop traffic stays encrypted between the page
+  and the host. The viewer creates a new client identity on each dial.
+  See the [setup and access limitations](https://github.com/shreeve/lyte/blob/main/docs/BROWSER.md#viewer).
+  Use an IPv4-only relay name on this LAN.
+  `setup-host.sh` now flags hosts that also advertise IPv6.
+
 - **The Linux host runs root-owned code.** `install-host.sh` and
   `deploy-host.sh` now put the service's binary under
   `/usr/local/lib/lyte` and its knobs in `/etc/lyte/host.conf`, both
