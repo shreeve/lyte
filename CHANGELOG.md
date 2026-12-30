@@ -4,7 +4,7 @@ User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
 Sparkle shows in the update window (docs/RELEASING.md).
 
-## 0.7.2 — Unreleased
+## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a
   disk image, `Lyte.dmg`: open it and drag Lyte to Applications. The
