@@ -150,7 +150,7 @@ In order:
    `test-host-release-posture.sh`, `test-host-package-image.sh --self-test`,
    `test-host-installer.sh --self-test` (which also runs
    `test-host-deploy.sh`), `test-sign-dev.sh`, `test-setup-dev-signing.sh`,
-   `test-install.sh` (the one-line installer against local archives and
+   `test-install.sh` (the one-line installer against local disk images and
    fake `codesign`, `spctl` and `pgrep`; never `/Applications`).
 6. **Python:** `test_analyze_app_benchmark.py`, `test_motion_preflight.py`,
    then `test-app-identity.sh`.
@@ -160,7 +160,8 @@ In order:
    destination, assembled twice (the bundle version must increase), then
    `test-app-packaging.sh`, `codesign --verify --strict` on the app, the
    app binary and `lyte-helperd`, and `test-hermetic-linkage.sh`. The
-   packaging check requires the release feed URL and committed public key.
+   packaging check requires the release feed URL, the committed public key and
+   the daily check.
 9. **Signed diagnostic app** in that same temporary directory. The
    `--diagnostics` packaging check requires diagnostic entry points and
    rejects either updater key. Neither build replaces `.build/Lyte.app`

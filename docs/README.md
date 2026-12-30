@@ -14,7 +14,7 @@ specification.
 | [AGENTS.md](../AGENTS.md) | Repository law: ownership, doctrine, safety, change discipline |
 | [HANDOFF.md](../HANDOFF.md) | Current branch, live rig state, next work |
 | [TODO.md](../TODO.md) | Deferred work |
-| [CHANGELOG.md](../CHANGELOG.md) | User-visible changes per release; `Scripts/release.sh` publishes each section as release notes |
+| [CHANGELOG.md](../CHANGELOG.md) | User-visible changes per release; the release script publishes each section as release notes |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Packages, targets, dependency graph, data flow, threads |
 | [PROTOCOL.md](PROTOCOL.md) | The current Lyte-UDP contract, section by section, with its vector files |
 | [TESTING.md](TESTING.md) | Every gate and the exact commands |
@@ -23,7 +23,7 @@ specification.
 | [DESIGN.md](DESIGN.md) | Product and interaction decisions (including the keyboard), shipping vs directional |
 | [COMPARISON.md](COMPARISON.md) | Lyte against other remote-display products |
 | [MACOS-SIGNING.md](MACOS-SIGNING.md) | Signing, hardened runtime, the helper's security surface |
-| [RELEASING.md](RELEASING.md) | Homebrew install, Sparkle updates, cutting and verifying a release |
+| [RELEASING.md](RELEASING.md) | Installing, Sparkle updates, cutting a release and testing an update |
 | [THIRD-PARTY.md](THIRD-PARTY.md) | Dependency licenses and notices |
 | [GLOSSARY.md](GLOSSARY.md) | Slice ids, Conductor terms, Direct Eye, postures |
 | [Wire/Vectors/README.md](../Wire/Vectors/README.md) | Normative byte layouts, the vector files and their freeze and authoring rules |

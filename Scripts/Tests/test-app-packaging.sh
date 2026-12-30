@@ -75,7 +75,7 @@ done
 codesign --verify --strict "$sparkle" || fail "Sparkle.framework does not verify"
 # Only interactive bundles carry update configuration.
 if (( diagnostic_build )); then
-    for key in SUFeedURL SUPublicEDKey; do
+    for key in SUFeedURL SUPublicEDKey SUEnableAutomaticChecks; do
         if plutil -extract "$key" raw -o - "$plist" >/dev/null 2>&1; then
             fail "a diagnostic app carries $key"
         fi
@@ -88,6 +88,8 @@ else
     [[ "$(plutil -extract SUFeedURL raw -o - "$plist")" == \
         https://github.com/shreeve/lyte/releases/latest/download/appcast.xml ]] \
         || fail "SUFeedURL is not Lyte's release feed"
+    [[ "$(plutil -extract SUEnableAutomaticChecks raw -o - "$plist")" == true ]] \
+        || fail "the app does not check for updates by itself"
 fi
 
 bundle_version="$(plutil -extract CFBundleVersion raw -o - "$plist")"

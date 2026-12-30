@@ -55,9 +55,14 @@ Keep the default host and viewer off the public Internet.
 
 ## Install
 
-The Mac app needs Apple silicon and macOS 15 or later. It is signed with a
-Developer ID and notarized by Apple, so it opens normally however you get
-it.
+The Mac app needs Apple silicon and macOS 15 or later. Pick one way; each
+puts the same `Lyte.app` in your Applications folder.
+
+**One-command installer**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/install.sh | bash
+```
 
 **Homebrew**
 
@@ -65,19 +70,13 @@ it.
 brew install --cask shreeve/tap/lyte
 ```
 
-**One command**, which installs the newest release into `/Applications`
-(or `~/Applications`) only when it is signed with Lyte's Developer ID and
-notarized, and never while Lyte is running:
+**Download.** Get [`Lyte.dmg`](https://github.com/shreeve/lyte/releases/latest/download/Lyte.dmg),
+open it, and drag Lyte to Applications.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/Scripts/install.sh | bash
-```
-
-**Download** `Lyte.zip` from the
-[latest release](https://github.com/shreeve/lyte/releases/latest) and drag
-`Lyte.app` to Applications.
-
-Use **Lyte → Check for Updates…** or enable automatic checks in Sparkle.
+Releases are signed with a Developer ID and notarized by Apple. Lyte checks
+for updates once a day, and **Lyte → Check for Updates…** checks now. To
+uninstall, run `brew uninstall --cask lyte`, or the installer again ending in
+`| bash -s -- --uninstall`.
 
 **The host** runs on Linux: one GNOME/Mutter Wayland seat with an Intel
 GPU that drives the display. Build and install it with

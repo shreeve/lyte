@@ -1,24 +1,25 @@
 #!/bin/bash
-# Drive Scripts/install.sh the way the one-liner does (`… | bash`) against
-# local archives of a stub Lyte.app, with fake codesign, spctl, pgrep, mv, uname,
-# sw_vers and lsregister, into a scratch destination: no network, no
-# /Applications, no Launch Services, and blind to any Lyte that is running.
+# Drive install.sh the way the one-liner does (`… | bash`) against local disk
+# images of a stub Lyte.app, with fake codesign, spctl, pgrep, mv and sw_vers,
+# into a scratch destination: no network, no /Applications, and blind to any
+# Lyte that is running. The script is a rendered copy of the installer all the
+# author's Mac apps share (docs/RELEASING.md); a fix belongs there.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-install="$repo_root/Scripts/install.sh"
+install="$repo_root/install.sh"
 source "$repo_root/Scripts/lib/assert.sh"
 fixture="$(mktemp -d)"
-trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/bin" "$fixture/home" "$fixture/tmp"
 dest="$fixture/home/Apps"
-log="$fixture/calls.log"
+# The installer tells Launch Services of the stub; the test takes that back.
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+trap '"$lsregister" -u "$dest/Lyte.app" >/dev/null 2>&1 || true; rm -rf -- "$fixture"' EXIT
 
 # codesign accepts a bundle only against the exact Developer ID requirement
 # naming the team the stub claims (Contents/team).
 cat > "$fixture/bin/codesign" <<'EOF'
 #!/bin/sh
-printf 'codesign %s\n' "$*" >> "$FAKE_LOG"
 [ "$1" = --verify ] || exit 90
 requirement=""
 target=""
@@ -54,91 +55,82 @@ if [ -n "$FAKE_MV_FAIL" ]; then
 fi
 exec /bin/mv "$@"
 EOF
-# pgrep -x NAME finds NAME when FAKE_RUNNING lists it; FAKE_RUNNING=broken is
-# a process table that cannot be read. From its FAKE_LAUNCH_AT-th call on,
-# Lyte is running too.
+# FAKE_RUNNING=Lyte is the installed copy, looked up by its path; any other
+# value is a process looked up by name.
 cat > "$fixture/bin/pgrep" <<'EOF'
 #!/bin/sh
-[ "$FAKE_RUNNING" = broken ] && exit 3
-echo x >> "$FAKE_LOG.pgrep"
-running="$FAKE_RUNNING"
-if [ -n "$FAKE_LAUNCH_AT" ] && [ "$(wc -l < "$FAKE_LOG.pgrep")" -ge "$FAKE_LAUNCH_AT" ]; then
-    running="$running Lyte"
-fi
-for process in $running; do
-    if [ "$process" = "$2" ]; then echo 4242; exit 0; fi
-done
-exit 1
-EOF
-cat > "$fixture/bin/uname" <<'EOF'
-#!/bin/sh
-case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 90 ;; esac
+case "$1 $2" in
+    "-f ^$FAKE_DEST/Lyte.app/Contents/") [ "$FAKE_RUNNING" = Lyte ] ;;
+    "-x lyte-helperd") [ "$FAKE_RUNNING" = lyte-helperd ] ;;
+    *) echo "unexpected: pgrep $*" >&2; exit 90 ;;
+esac
 EOF
 cat > "$fixture/bin/sw_vers" <<'EOF'
 #!/bin/sh
 echo "$FAKE_MACOS"
 EOF
-cat > "$fixture/bin/lsregister" <<'EOF'
-#!/bin/sh
-printf 'lsregister %s\n' "$*" >> "$FAKE_LOG"
-EOF
 chmod +x "$fixture/bin/"*
 
-# make_zip NAME TEAM SOURCE MARK: an archive of a stub Lyte.app that
+# make_image NAME APP: a disk image that holds APP.
+make_image() {
+    hdiutil create -quiet -volname Lyte -srcfolder "$(dirname "$2")" -fs HFS+ -format UDZO "$fixture/$1.dmg"
+}
+# make_app NAME TEAM SOURCE MARK: an image of a stub Lyte.app that
 # Gatekeeper accepts from SOURCE, or rejects when SOURCE is "none".
-make_zip() {
+make_app() {
     local app="$fixture/src/$1/Lyte.app"
     mkdir -p "$app/Contents/MacOS"
     printf '%s\n' "$2" > "$app/Contents/team"
     [[ "$3" == none ]] || printf '%s\n' "$3" > "$app/Contents/source"
     printf '%s\n' "$4" > "$app/Contents/mark"
     : > "$app/Contents/only-$4"
-    ditto -c -k --keepParent "$app" "$fixture/$1.zip"
+    plutil -create xml1 "$app/Contents/Info.plist"
+    plutil -insert CFBundleShortVersionString -string "$4" "$app/Contents/Info.plist"
+    make_image "$1" "$app"
 }
 notarized="Notarized Developer ID"
-make_zip v1 SD6N7Z8P9P "$notarized" v1
-make_zip v2 SD6N7Z8P9P "$notarized" v2
-make_zip foreign ABCDE12345 "$notarized" foreign
-make_zip rejected SD6N7Z8P9P none rejected
-make_zip unnotarized SD6N7Z8P9P "Developer ID" unnotarized
+make_app v1 SD6N7Z8P9P "$notarized" v1
+make_app v2 SD6N7Z8P9P "$notarized" v2
+make_app foreign ABCDE12345 "$notarized" foreign
+make_app rejected SD6N7Z8P9P none rejected
+make_app unnotarized SD6N7Z8P9P "Developer ID" unnotarized
 mkdir -p "$fixture/src/empty/Other.app"
-ditto -c -k --keepParent "$fixture/src/empty/Other.app" "$fixture/empty.zip"
+make_image empty "$fixture/src/empty/Other.app"
 
-# run_install ZIP [VAR=VALUE…]: pipe install.sh into bash; output in $out.
+# run_install IMAGE [VAR=VALUE…] [-- ARGUMENT…]: pipe install.sh into bash;
+# output in $out.
 out="$fixture/out"
 run_install() {
-    local zip="$1"
+    local image="$1" settings=()
     shift
-    : > "$log"
-    rm -f "$log.pgrep"
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do settings+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
     env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH="$fixture/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        NO_COLOR=1 FAKE_LOG="$log" FAKE_RUNNING="" FAKE_MACOS=15.0 FAKE_MV_FAIL="" FAKE_LAUNCH_AT="" \
-        LYTE_ZIP_URL="file://$fixture/$zip.zip" LYTE_DEST="$dest" \
-        LYTE_LSREGISTER="$fixture/bin/lsregister" "$@" \
-        bash < "$install" > "$out" 2>&1
+        NO_COLOR=1 FAKE_DEST="$dest" FAKE_RUNNING="" FAKE_MACOS=15.0 FAKE_MV_FAIL="" \
+        DMG_URL="file://$fixture/$image.dmg" DEST="$dest" ${settings[@]+"${settings[@]}"} \
+        bash -s -- "$@" < "$install" > "$out" 2>&1
 }
 installed_mark() { cat "$dest/Lyte.app/Contents/mark"; }
 no_leftovers() {
     [[ ! -e "$dest/.Lyte.app.incoming" && ! -e "$dest/.Lyte.app.outgoing" ]] \
         || fail "a staged or set-aside copy was left in $dest"
 }
-# refused ZIP PATTERN [VAR=VALUE…]: install fails, says PATTERN, and v2 stays.
+# refused IMAGE PATTERN [VAR=VALUE…]: install fails, says PATTERN, and v2 stays.
 refused() {
-    local zip="$1" pattern="$2"
+    local image="$1" pattern="$2"
     shift 2
-    refute run_install "$zip" "$@"
-    grep -q "$pattern" "$out" || fail "$zip: expected \"$pattern\", got: $(cat "$out")"
-    grep -q "nothing was changed" "$out" || fail "$zip: refusal does not say nothing changed"
-    [[ "$(installed_mark)" == v2 ]] || fail "$zip: the installed copy changed"
-    [[ -e "$dest/Lyte.app/Contents/only-v2" ]] || fail "$zip: the installed copy was altered"
+    refute run_install "$image" "$@"
+    grep -q "$pattern" "$out" || fail "$image: expected \"$pattern\", got: $(cat "$out")"
+    grep -qi "nothing was changed" "$out" || fail "$image: refusal does not say nothing changed"
+    [[ "$(installed_mark)" == v2 ]] || fail "$image: the installed copy changed"
+    [[ -e "$dest/Lyte.app/Contents/only-v2" ]] || fail "$image: the installed copy was altered"
     no_leftovers
 }
 
-# A signed, notarized release installs, and Launch Services hears of it.
+# A signed, notarized release installs.
 run_install v1 || fail "fresh install failed: $(cat "$out")"
 [[ "$(installed_mark)" == v1 ]] || fail "fresh install did not land v1"
-grep -q "Lyte was installed to ~/Apps/Lyte.app" "$out" || fail "no success line: $(cat "$out")"
-grep -qx "lsregister -f $dest/Lyte.app" "$log" || fail "Launch Services was not told"
+grep -q "Lyte v1 was installed in ~/Apps" "$out" || fail "no success line: $(cat "$out")"
 no_leftovers
 
 # An installed copy is replaced whole, never merged.
@@ -148,20 +140,16 @@ run_install v2 || fail "replacing install failed: $(cat "$out")"
 no_leftovers
 
 # Another team's signature, or no notarization, changes nothing.
-refused foreign "not signed with Lyte's Developer ID"
-refused rejected "does not accept the downloaded Lyte.app as notarized"
-refused unnotarized "does not accept the downloaded Lyte.app as notarized"
+refused foreign "not signed with its Developer ID"
+refused rejected "does not accept the downloaded Lyte"
+refused unnotarized "does not accept the downloaded Lyte"
 refused empty "holds no Lyte.app"
 
-# Never while Lyte, its helper, or an unreadable process table says otherwise.
-refused v1 "Lyte is running; quit it" FAKE_RUNNING=Lyte
-grep -q "osascript -e 'quit app \"Lyte\"'" "$out" || fail "no way to quit Lyte was printed"
-# Lyte opened while the download ran (after the first check's two lookups).
-refused v1 "Lyte is running; quit it" FAKE_LAUNCH_AT=3
+# Never while Lyte or its helper runs.
+refused v1 "Lyte is open; quit it" FAKE_RUNNING=Lyte
 refused v1 "helper is still running" FAKE_RUNNING=lyte-helperd
-refused v1 "cannot tell whether Lyte is running" FAKE_RUNNING=broken
 refute run_install v1 FAKE_MACOS=14.7
-grep -q "needs macOS 15 or later" "$out" || fail "an old macOS was not refused: $(cat "$out")"
+grep -q "needs macOS 15.0 or later" "$out" || fail "an old macOS was not refused: $(cat "$out")"
 [[ "$(installed_mark)" == v2 ]] || fail "an old macOS changed the installed copy"
 
 # A rename that fails puts back the copy that was installed.
@@ -180,6 +168,14 @@ no_leftovers
 run_install v1 || fail "install after an interrupted swap failed: $(cat "$out")"
 [[ "$(installed_mark)" == v1 ]] || fail "v1 did not install after an interrupted swap"
 [[ ! -e "$dest/Lyte.app/Contents/only-v2" ]] || fail "the set-aside copy was merged in"
+no_leftovers
+
+# --uninstall removes the app, and never while Lyte or its helper runs.
+refute run_install v1 FAKE_RUNNING=Lyte -- --uninstall
+refute run_install v1 FAKE_RUNNING=lyte-helperd -- --uninstall
+[[ "$(installed_mark)" == v1 ]] || fail "a refused uninstall changed the installed copy"
+run_install v1 -- --uninstall || fail "uninstall failed: $(cat "$out")"
+[[ ! -e "$dest/Lyte.app" ]] || fail "uninstall left Lyte.app"
 no_leftovers
 
 echo "install.sh tests PASSED"

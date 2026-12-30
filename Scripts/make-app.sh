@@ -131,7 +131,8 @@ if [ "$DIAGNOSTICS" -eq 0 ]; then
   fi
   SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < Client/Updates/sparkle-public-key.txt)"
   SPARKLE_KEYS="<key>SUFeedURL</key> <string>https://github.com/shreeve/lyte/releases/latest/download/appcast.xml</string>
-    <key>SUPublicEDKey</key> <string>${SPARKLE_PUBLIC_KEY}</string>"
+    <key>SUPublicEDKey</key> <string>${SPARKLE_PUBLIC_KEY}</string>
+    <key>SUEnableAutomaticChecks</key> <true/>"
 fi
 
 swift build \

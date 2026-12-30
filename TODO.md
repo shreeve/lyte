@@ -26,12 +26,6 @@ live state: [HANDOFF.md](HANDOFF.md).
   that can sign with the owner's development identity (which signs without
   a prompt) still passes, and a window remains between validation and
   `register()`. A root-owned install under `/Applications` closes both.
-- **Require the signed feed (0.7.3).** From 0.7.2 on, `Scripts/release.sh`
-  signs `appcast.xml` itself and verifies it before and after publishing.
-  Once a published signed feed has verified, add `SURequireSignedFeed` and
-  `SUVerifyUpdateBeforeExtraction` to `SPARKLE_KEYS` in
-  `Scripts/make-app.sh` for the next release; from then on every feed must
-  stay signed, which `release.sh` enforces.
 - **Noise message-1 freshness (wire-v2 decision).** A captured message 1
   replayed in a later host run can open one unconfirmed handshake per run —
   a delay for a dialing client, not a lockout. A timestamp in the message-1

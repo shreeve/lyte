@@ -2,9 +2,9 @@ import Sparkle
 import SwiftUI
 
 /// In-app updates through Sparkle (docs/RELEASING.md). Sparkle reads
-/// `SUFeedURL` and `SUPublicEDKey` from Info.plist and owns every
-/// user-facing moment: the first-run "check automatically?" prompt, the
-/// update sheet, download, install on quit and relaunch. The app only
+/// `SUFeedURL`, `SUPublicEDKey` and `SUEnableAutomaticChecks` (a daily check,
+/// without asking first) from Info.plist and owns every user-facing moment:
+/// the update sheet, download, install on quit and relaunch. The app only
 /// decides whether to start it and forwards Check for Updates….
 @MainActor
 final class AppUpdater {

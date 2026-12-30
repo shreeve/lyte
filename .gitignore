@@ -8,6 +8,9 @@ xcuserdata/
 .build/
 .swiftpm/
 
+# Release output (docs/RELEASING.md)
+.release/
+
 # Browser PackageToJS stage tree (Browser/Scripts/build.sh)
 .serve/
 

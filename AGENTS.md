@@ -198,6 +198,6 @@ Operational detail and the reasons behind each rule:
 | `AGENTS.md` | Repository law (this file) |
 | `HANDOFF.md` | Current branch, live rig state, next work; at most 40 lines |
 | `TODO.md` | Deferred work only; never completed narrative |
-| `CHANGELOG.md` | User-visible changes per release; `Scripts/release.sh` publishes each version's section |
+| `CHANGELOG.md` | User-visible changes per release; the release script publishes each version's section |
 | `LICENSE` | Legal terms; never paraphrase or consolidate it |
 | `docs/README.md` | Catalog of living docs, binding decisions and history, with status |

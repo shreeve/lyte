@@ -10,7 +10,7 @@
 # keeps each piece's own identifier; sign nested code before its container.
 #
 # LYTE_SIGNING_IDENTITY may name a "Developer ID Application: …" identity
-# for release builds (Scripts/release.sh); those signatures carry a secure
+# for release builds (docs/RELEASING.md); those signatures carry a secure
 # timestamp, as notarization requires. Development signatures carry none.
 #
 # One-time setup: Scripts/setup-dev-signing.sh. Identity-bearing binaries

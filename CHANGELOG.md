@@ -2,14 +2,23 @@
 
 User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
-Sparkle shows in the update window (`Scripts/release.sh`).
+Sparkle shows in the update window (docs/RELEASING.md).
 
 ## 0.7.2 — Unreleased
 
+- **Install and update like the author's other Mac apps.** Lyte comes as a
+  disk image, `Lyte.dmg`: open it and drag Lyte to Applications. The
+  one-command installer, Homebrew and in-app updates use the same file. The
+  installer moved, and can now uninstall:
+  `curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/install.sh | bash`,
+  ending in `| bash -s -- --uninstall` to remove Lyte.
+
+- **A daily update check, without asking first.** If you already told Lyte
+  not to check by itself, it still won't.
+
 - **Updates in development builds.** Interactive builds from source now
   use the same Sparkle feed and public key as release builds. Diagnostic
-  builds skip update checks. The release tool signs the feed document and
-  verifies it before and after publication.
+  builds skip update checks.
 
 - **Try the browser viewer on a trusted LAN.** The Chrome viewer shows the
   desktop, plays its audio and sends keyboard and mouse with nothing

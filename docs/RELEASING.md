@@ -1,29 +1,40 @@
 # Releasing and updates
 
-`Lyte.app` is installed with Homebrew or `Scripts/install.sh` and then
-updates itself through [Sparkle](https://sparkle-project.org). GitHub
-Releases on `shreeve/lyte` is the only host: no server and no CI step. The
-Linux host is not part of this; it deploys with
-`Host/Scripts/deploy-host.sh` ([OPERATIONS.md](OPERATIONS.md)).
+Lyte's Mac app is released by the script it shares with the author's other
+Mac apps, in [shreeve/homebrew-tap](https://github.com/shreeve/homebrew-tap/tree/main/release).
+That page has the steps, the one-time setup and the files in a release. The
+Linux host is not part of this; it deploys with `Host/Scripts/deploy-host.sh`
+([OPERATIONS.md](OPERATIONS.md)).
 
-## How it fits together
+```bash
+cd ~/Data/Code/homebrew-tap
+release/release lyte X.Y.Z --notes      # the notes it would publish
+release/release lyte X.Y.Z --dry-run    # build and notarize; publish nothing
+release/release lyte X.Y.Z              # publish, and update the Homebrew cask
+```
+
+First give the version's section in `CHANGELOG.md` its date in place of
+`Unreleased` and commit it on `main`. It becomes the GitHub release notes and
+what Sparkle shows in the update window. Even `--dry-run` submits the app to
+Apple.
+
+## What is Lyte's own
 
 | Piece | Where | Does |
 | --- | --- | --- |
-| Install | `shreeve/homebrew-tap` → `Casks/lyte.rb` | `brew install --cask shreeve/tap/lyte` downloads the release's `Lyte-X.Y.Z.zip` into `/Applications`. `auto_updates true` leaves updating to Sparkle; `livecheck` reads the same feed. |
-| One-liner | `Scripts/install.sh` | `curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/Scripts/install.sh \| bash` downloads the latest release's `Lyte.zip` and installs it into `/Applications`, or `~/Applications` when that is not writable (`LYTE_DEST` names another folder). It refuses an app not signed by a Developer ID of team `SD6N7Z8P9P` or not accepted by Gatekeeper as notarized, refuses while Lyte or `lyte-helperd` runs, and replaces an installed copy by rename, so a failure leaves it standing. `Scripts/Tests/test-install.sh` drives it in the macOS gate with local archives and fake `codesign`, `spctl` and `pgrep`. |
-| Updater | `Client/Sources/Lyte/AppUpdater.swift` | Starts Sparkle only in a bundle whose Info.plist has `SUFeedURL` and `SUPublicEDKey` and is not a diagnostic build; adds **Lyte → Check for Updates…**. Sparkle owns the rest: the first-run "check automatically?" prompt, the update window, install on quit, relaunch. |
-| Bundle | `Scripts/make-app.sh` | Embeds `Sparkle.framework`, thinned to arm64 and without its XPC services (Lyte is not sandboxed), and signs it with the app's identity. Development and release apps carry the same feed URL and public key. Diagnostic bundles omit both. |
-| Signing | `Scripts/sign-dev.sh` | Development: the Apple Development identity, else the self-signed Lyte Dev, whose app alone carries `disable-library-validation` so it can load Sparkle ([MACOS-SIGNING.md](MACOS-SIGNING.md#hardened-runtime)). Releases: `LYTE_SIGNING_IDENTITY="Developer ID Application: …"`, with a secure timestamp and a team-anchored requirement. |
-| Release | `Scripts/release.sh` | Signs with Developer ID, notarizes, staples and creates `Lyte-X.Y.Z.zip` and its copy `Lyte.zip`. It signs the archive and feed, verifies the feed, publishes the GitHub release, then verifies the downloaded feed again. |
-| Feed | `appcast.xml` on the latest release | `SUFeedURL` is `https://github.com/shreeve/lyte/releases/latest/download/appcast.xml`. |
-| Key | `Client/Updates/sparkle-public-key.txt` | The public half of the update-signing key; the private half is in the login keychain under the account `lyte`. |
+| Settings | `release/apps/lyte.sh` in the tap | Names, the lowest macOS, the root helper the installer waits for, and how to build |
+| Installer | `install.sh` | A rendered copy of the shared installer; change the shared one. `Scripts/Tests/test-install.sh` drives it in the macOS gate |
+| Updater | `Client/Sources/Lyte/AppUpdater.swift` | Starts Sparkle only in a bundle whose Info.plist has `SUFeedURL` and `SUPublicEDKey` and is not a diagnostic build; adds **Lyte → Check for Updates…**. Sparkle owns the rest: the update window, install on quit, relaunch |
+| Bundle | `Scripts/make-app.sh` | Embeds `Sparkle.framework`, thinned to arm64 and without its XPC services (Lyte is not sandboxed). Development and release apps carry the same feed URL, public key and `SUEnableAutomaticChecks`, which checks once a day without asking first. Diagnostic bundles omit all three |
+| Signing | `Scripts/sign-dev.sh` | Development: the Apple Development identity, else the self-signed Lyte Dev, whose app alone carries `disable-library-validation` so it can load Sparkle ([MACOS-SIGNING.md](MACOS-SIGNING.md#hardened-runtime)). Releases: `LYTE_SIGNING_IDENTITY="Developer ID Application: …"`, with a secure timestamp and a team-anchored requirement |
+| Key | `Client/Updates/sparkle-public-key.txt` | The public half of the update key; the private half is in the login keychain as `lyte`. Never generate a replacement to resolve a mismatch: installed copies trust the original |
 
 Two signatures, two jobs:
 
 - **Gatekeeper** checks a downloaded app on first launch. Homebrew marks its
   downloads as quarantined, so the app must be signed with a Developer ID
-  and notarized; the release staples Apple's ticket into the bundle.
+  and notarized; the release staples Apple's ticket into the app and the
+  disk image.
   `curl` does not quarantine, so `install.sh` runs the same assessment
   (`spctl --assess`) itself before it installs anything.
 - **Sparkle** accepts an update when its code signature is valid and the
@@ -47,149 +58,30 @@ build number can report that it is current even when its display version
 matches an older tag. The diagnostic bundle still links Sparkle but has
 neither `SUFeedURL` nor `SUPublicEDKey`.
 
-## One-time setup
-
-**Release credentials belong to the owner.** The release script expects
-the Developer ID Application certificate of team `SD6N7Z8P9P` in the login
-keychain and a notarytool keychain profile named `notary-tool`. The
-owner can verify both with these commands.
-
-```bash
-security find-identity -v -p codesigning   # lists "Developer ID Application: Steve Shreeve (SD6N7Z8P9P)"
-xcrun notarytool history --keychain-profile notary-tool
-```
-
-**The update key** belongs to the keychain account `lyte`. Development
-builds need only the public half in `Client/Updates/sparkle-public-key.txt`.
-The release script checks that the update key matches that file.
-On a new release machine the owner restores the original key from secure
-backup. Do not generate a replacement or overwrite the committed key to
-resolve a mismatch. Existing installations trust the original public key.
-
-## Cutting a release
-
-Prepare the notes under `## X.Y.Z — Unreleased` in `CHANGELOG.md`.
-`--notes` previews that section without signing or publishing. For the
-owner's release, replace `Unreleased` with the publication date and land it
-before publishing from a clean `main` in step with `origin/main`.
-Even `--dry-run` submits a build to Apple for notarization.
-
-```bash
-Scripts/release.sh X.Y.Z --notes     # the notes it would publish
-Scripts/release.sh X.Y.Z --dry-run   # build, notarize and sign under .build/release-X.Y.Z; publish nothing
-Scripts/release.sh X.Y.Z
-```
-
-The script refuses a real release unless the Developer ID, the notary
-profile and the `lyte` key (matching the committed public key) are present,
-`gh` is signed in, no tag or release `vX.Y.Z` exists, the version is higher
-than the latest `v*` tag, and `CHANGELOG.md` has its section.
-`LYTE_RELEASE_IDENTITY` names another Developer ID and `NOTARY_PROFILE`
-another notarytool profile. It then:
-
-1. builds `.build/release-X.Y.Z/Lyte.app` with `make-app.sh`
-   (`LYTE_RELEASE_VERSION`, the Developer ID);
-2. notarizes (a few minutes), staples, and checks that Gatekeeper sees a
-   notarized Developer ID app;
-3. zips it as `feed/Lyte-X.Y.Z.zip` beside its notes, and copies it to
-   `Lyte.zip`, the one name `install.sh` fetches from
-   `releases/latest/download/`;
-4. generates `appcast.xml`, checks enclosure signatures and release notes,
-   signs the feed itself with `sign_update` and verifies it locally.
-5. creates a draft with both zips and the feed, pushes the annotated
-   `vX.Y.Z` tag and publishes the draft as the latest release.
-6. downloads the published feed and verifies its signature. A failure here
-   produces a warning **after publication**. Check the public asset before proceeding
-   with the cask or enforcing signed feeds on clients.
-
-The planned 0.7.2 release starts signing the feed. Only after the public
-feed verifies should a subsequent release require it
-([0.7.3 plan](../TODO.md#security-and-pairing)).
-
-A failure before the tag is pushed deletes the draft and the local tag. If
-only publishing the pushed draft fails, the script prints the `gh release
-edit … --draft=false --latest --verify-tag` that finishes it.
-
-Then update the cask (`version` and `sha256` of `Lyte-X.Y.Z.zip`) in
-`shreeve/homebrew-tap` and land it as a pull request. Installed copies need
-nothing if they have automatic checks enabled.
-
-## The cask
-
-`Casks/lyte.rb` in `shreeve/homebrew-tap` (no Homebrew cask is named
-`lyte`). Each release changes only `version` and `sha256`. `livecheck`
-takes the feed's display version, since the feed also carries the build
-number Sparkle orders by (`brew audit` fails otherwise). The app is
-arm64-only and needs macOS 15. Test it the way that repository's other casks
-are tested (`brew style`, `brew audit --cask --online`, `brew livecheck`,
-an install into a scratch `--appdir`) before its pull request lands.
-
-```ruby
-cask "lyte" do
-  version "X.Y.Z" # substitute the published version
-  sha256 "…"
-
-  url "https://github.com/shreeve/lyte/releases/download/v#{version}/Lyte-#{version}.zip"
-  name "Lyte"
-  desc "Low-latency remote desktop for a Linux host"
-  homepage "https://github.com/shreeve/lyte"
-
-  livecheck do
-    url "https://github.com/shreeve/lyte/releases/latest/download/appcast.xml"
-    strategy :sparkle, &:short_version
-  end
-
-  auto_updates true
-  depends_on arch: :arm64
-  depends_on macos: :sequoia
-
-  app "Lyte.app"
-
-  zap trash: [
-    "~/Library/Application Support/Lyte",
-    "~/Library/Caches/dev.shreeve.lyte",
-    "~/Library/HTTPStorages/dev.shreeve.lyte",
-    "~/Library/Preferences/dev.shreeve.lyte.plist",
-  ]
-end
-```
-
-## Verifying a release
-
-```bash
-gh release view vX.Y.Z --repo shreeve/lyte
-curl -fsSL https://github.com/shreeve/lyte/releases/latest/download/appcast.xml | grep -E 'sparkle:(shortVersionString|version)'
-curl -fsSLI https://github.com/shreeve/lyte/releases/latest/download/Lyte.zip | grep -i '^content-length'
-```
-
-A release made before `release.sh` published `Lyte.zip` has none, and the
-one-liner fails with a 404 until the next release.
+Up to 0.7.1, a release carried `Lyte-X.Y.Z.zip` and `Lyte.zip` in place of
+`Lyte.dmg`, and the installer was `Scripts/install.sh`.
 
 ## Testing an update before shipping it
 
-1. Dry-run an older version and a newer one: `Scripts/release.sh <old>
-   --dry-run`, then `<new>`. Each is signed and notarized.
-2. Copy the older `.build/release-<old>/Lyte.app` to a scratch folder and
-   quit every other Lyte (one physical copy per bundle identity; see
+1. Dry-run the new version, then write a feed for a local server beside its
+   disk image in `.release/X.Y.Z/feed`: Sparkle's
+   `generate_appcast --account lyte --download-url-prefix http://127.0.0.1:8765/ <folder>`.
+2. Serve the folder: `python3 -m http.server 8765 --bind 127.0.0.1`.
+3. Install the current release in a scratch folder, `… | DEST=/tmp/t bash`,
+   and quit every other Lyte (one physical copy per bundle identity; see
    [MACOS-SIGNING.md](MACOS-SIGNING.md)).
-3. Serve the newer `feed/` folder, whose `appcast.xml` names the release
-   URL, after regenerating it for a local URL:
-   `.build/artifacts/sparkle/Sparkle/bin/generate_appcast --account lyte
-   --download-url-prefix http://127.0.0.1:8765/ .build/release-<new>/feed`,
-   then `python3 -m http.server 8765 --bind 127.0.0.1` in that folder.
 4. `defaults write dev.shreeve.lyte SUFeedURL http://127.0.0.1:8765/appcast.xml`,
-   open the older copy, and choose **Check for Updates…**.
-5. Clean up: `defaults delete dev.shreeve.lyte SUFeedURL`, stop the server,
-   delete the scratch copy.
+   open the scratch copy, and choose **Check for Updates…**.
+5. Clean up: `defaults delete dev.shreeve.lyte SUFeedURL`, stop the server
+   and delete the folders.
 
 ## If something goes wrong
 
-- **An enclosure is unsigned.** The keychain's `lyte` key does not match
-  `Client/Updates/sparkle-public-key.txt`; compare
-  `generate_keys --account lyte -p` with the file.
 - **Notarization is refused.** The script prints Apple's log, which names
   each file: usually a piece without the hardened runtime or a secure
   timestamp, or a new executable `make-app.sh` does not sign.
+- **A rerun is refused because a release exists.** A killed run may leave a
+  draft: `gh release delete vX.Y.Z --repo shreeve/lyte`.
 - **Installed copies do not see the release.** It must be the repository's
   latest release, and its `CFBundleVersion` higher than theirs.
 - **A bad release is out.** Publish a fixed, higher version; Sparkle only
