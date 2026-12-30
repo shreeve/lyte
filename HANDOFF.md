@@ -7,8 +7,8 @@ current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
 ## Release and checks
 
 - Latest published Mac app is **0.7.1**. [0.7.2](CHANGELOG.md) is
-  unreleased. The owner publishes it, with the release script Lyte now
-  shares with his other Mac apps ([release guide](docs/RELEASING.md)).
+  unreleased. The owner publishes it with the release script Lyte now
+  shares with the owner's other Mac apps ([release guide](docs/RELEASING.md)).
 - Interactive development builds now start Sparkle. Diagnostics omit both
   updater keys. Local builds use `.build/Lyte.app`. Quit any installed
   copy before launching one.

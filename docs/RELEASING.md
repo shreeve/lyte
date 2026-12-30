@@ -23,7 +23,7 @@ Apple.
 | Piece | Where | Does |
 | --- | --- | --- |
 | Settings | `release/apps/lyte.sh` in the tap | Names, the lowest macOS, the root helper the installer waits for, and how to build |
-| Installer | `install.sh` | A rendered copy of the shared installer; change the shared one. `Scripts/Tests/test-install.sh` drives it in the macOS gate |
+| Installer | `install.sh` | A rendered copy of the shared installer; change the shared one. `Scripts/install.sh` runs it for old links, and `Scripts/Tests/test-install.sh` drives it in the macOS gate |
 | Updater | `Client/Sources/Lyte/AppUpdater.swift` | Starts Sparkle only in a bundle whose Info.plist has `SUFeedURL` and `SUPublicEDKey` and is not a diagnostic build; adds **Lyte → Check for Updates…**. Sparkle owns the rest: the update window, install on quit, relaunch |
 | Bundle | `Scripts/make-app.sh` | Embeds `Sparkle.framework`, thinned to arm64 and without its XPC services (Lyte is not sandboxed). Development and release apps carry the same feed URL, public key and `SUEnableAutomaticChecks`, which checks once a day without asking first. Diagnostic bundles omit all three |
 | Signing | `Scripts/sign-dev.sh` | Development: the Apple Development identity, else the self-signed Lyte Dev, whose app alone carries `disable-library-validation` so it can load Sparkle ([MACOS-SIGNING.md](MACOS-SIGNING.md#hardened-runtime)). Releases: `LYTE_SIGNING_IDENTITY="Developer ID Application: …"`, with a secure timestamp and a team-anchored requirement |
@@ -59,7 +59,7 @@ matches an older tag. The diagnostic bundle still links Sparkle but has
 neither `SUFeedURL` nor `SUPublicEDKey`.
 
 Up to 0.7.1, a release carried `Lyte-X.Y.Z.zip` and `Lyte.zip` in place of
-`Lyte.dmg`, and the installer was `Scripts/install.sh`.
+`Lyte.dmg`.
 
 ## Testing an update before shipping it
 
