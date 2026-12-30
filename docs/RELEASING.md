@@ -23,6 +23,7 @@ Apple.
 | Piece | Where | Does |
 | --- | --- | --- |
 | Settings | `release/apps/lyte.sh` in the tap | Names, the lowest macOS, the root helper the installer waits for, and how to build |
+| Website | `website/` | The [product page](https://shreeve.github.io/lyte/). The release rebuilds `website/dist` with its version, and a push to `main` that changes it deploys it ([how](../website/README.md)) |
 | Installer | `install.sh` | A rendered copy of the shared installer; change the shared one. `Scripts/install.sh` runs it for old links, and `Scripts/Tests/test-install.sh` drives it in the macOS gate |
 | Updater | `Client/Sources/Lyte/AppUpdater.swift` | Starts Sparkle only in a bundle whose Info.plist has `SUFeedURL` and `SUPublicEDKey` and is not a diagnostic build; adds **Lyte → Check for Updates…**. Sparkle owns the rest: the update window, install on quit, relaunch |
 | Bundle | `Scripts/make-app.sh` | Embeds `Sparkle.framework`, thinned to arm64 and without its XPC services (Lyte is not sandboxed). Development and release apps carry the same feed URL, public key and `SUEnableAutomaticChecks`, which checks once a day without asking first. Diagnostic bundles omit all three |

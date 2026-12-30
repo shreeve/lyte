@@ -1,0 +1,167 @@
+import { Icon } from '../components/icon.rip'
+import { Command, Feature, Heading, ThemeToggle } from '../components/parts.rip'
+import { Hero, Wire } from '../components/mockups.rip'
+import { VERSION } from '../version.rip'
+
+REPO =! 'https://github.com/shreeve/lyte'
+DOWNLOAD =! 'https://github.com/shreeve/lyte/releases/latest/download/Lyte.dmg'
+INSTALL =! 'curl -fsSL https://raw.githubusercontent.com/shreeve/lyte/main/install.sh | bash'
+BREW =! 'brew install --cask shreeve/tap/lyte'
+
+FEATURES =! [
+  { icon: 'monitor', title: 'A crisp, live picture', text: 'The host captures the screen straight from the GPU and encodes HEVC in hardware. Your Mac decodes it in hardware too. A still screen costs almost nothing to send.' }
+  { icon: 'keyboard', title: 'Your keys, Mac-style', text: '⌘C copies, ⌘S saves and ⌘Z undoes: ⌘ and a letter reaches Linux as Ctrl and that letter, in whatever keyboard layout you use.' }
+  { icon: 'volume', title: 'Sound', text: 'The host’s sound plays on your Mac, sent in 5 ms Opus packets. Mute either side on its own.' }
+  { icon: 'clipboard', title: 'Clipboard and files', text: 'Share text and images both ways, host by host. Drop a file on the window to send it to a host that accepts files.' }
+  { icon: 'wifi', title: 'Steady on Wi-Fi', text: 'Error correction, targeted repair and congestion control recover from Wi-Fi spikes in seconds. Lyte reconnects when the host restarts or moves.' }
+  { icon: 'lock', title: 'Encrypted, and paired', text: 'Noise protects everything on the wire. Your Mac pairs with a PIN and remembers the host by its public key, even when its address changes.' }
+]
+
+STEPS =! [
+  { title: 'Get Lyte for your Mac', text: 'Use the disk image, the one-line installer, or Homebrew.' }
+  { title: 'Set up the Linux host', text: 'It is built from source, for a GNOME Wayland desktop with an Intel GPU that drives the display.' }
+  { title: 'Pair once', text: 'Start the host in pairing mode, pick it in Lyte, then enter its key and six-digit PIN.' }
+  { title: 'Connect', text: 'From then on, pick the host by name. Click in the window to type and point.' }
+]
+
+KEYS =! [
+  ['⌘ + letter', 'Ctrl and that letter on the host'], ['⌘⇧C · ⌘⇧V', 'Copy and paste in a Linux terminal'], ['⌥⌘C', 'Share Clipboard on or off']
+  ['⌥⌘I', 'Session stats'], ['⌘R · ⌘D', 'Reconnect, disconnect'], ['⇧⌘M · ⇧⌘H', 'Mute this Mac, mute the host']
+]
+
+TRUST =! [
+  { icon: 'shield', title: 'For networks you trust', text: 'Until you turn on --require-paired, a host accepts any client that knows its public key. Keep it off the public Internet. Away from home, use a private network such as Tailscale.' }
+  { icon: 'server', title: 'No service in the middle', text: 'Your Mac talks straight to your host. There is no account, and Lyte runs no relay.' }
+  { icon: 'heart', title: 'Free and open', text: 'MIT licensed, with both ends and the protocol on GitHub. The Mac app is signed, notarized by Apple, and keeps itself up to date.' }
+]
+
+export Home = component
+  render
+    div class: 'relative overflow-x-clip'
+      # A soft wash of the icon's colors behind the top of the page.
+      div class: 'pointer-events-none absolute inset-x-0 -top-40 -z-10 h-[46rem] bg-[radial-gradient(60%_50%_at_50%_30%,var(--glow),transparent)]'
+
+      # The bar along the top.
+      header class: 'sticky top-0 z-20 border-b border-surface/70 bg-background/80 backdrop-blur-xl'
+        nav class: 'mx-auto flex h-16 max-w-6xl items-center gap-6 px-5'
+          a href: '#top', class: 'flex items-center gap-2.5 font-display text-lg font-semibold'
+            img src: 'icon.svg', alt: '', class: 'size-8'
+            'Lyte'
+          div class: 'hidden items-center gap-6 text-sm font-medium text-secondary md:flex'
+            a href: '#features', class: 'hover:text-primary', 'Features'
+            a href: '#wire', class: 'hover:text-primary', 'How it works'
+            a href: '#start', class: 'hover:text-primary', 'Get started'
+            a href: '#trust', class: 'hover:text-primary', 'Security'
+          div class: 'ml-auto flex items-center gap-1'
+            a href: REPO, class: 'flex size-9 items-center justify-center rounded-lg text-tertiary transition hover:bg-muted hover:text-primary', aria-label: 'Lyte on GitHub'
+              Icon name: 'github', class: 'size-4.5'
+            ThemeToggle
+            a href: DOWNLOAD, class: 'ml-2 hidden items-center gap-2 rounded-lg bg-accent px-3.5 py-2 text-sm font-semibold text-on-accent shadow-sm transition hover:bg-accent-hover sm:flex'
+              Icon name: 'download', class: 'size-4'
+              'Download'
+
+      main id: 'top'
+        # The hero.
+        section class: 'mx-auto max-w-6xl px-5 pt-16 pb-20 text-center sm:pt-24'
+          img src: 'icon.svg', alt: 'The Lyte icon', class: 'mx-auto size-24 drop-shadow-xl sm:size-28'
+          p class: 'mt-8 inline-flex items-center gap-2 rounded-full border border-surface bg-surface px-3 py-1 text-xs font-medium text-secondary shadow-xs'
+            span class: 'size-1.5 rounded-full bg-[#28c840]'
+            "Free and open source · Version #{VERSION}"
+          h1 class: 'mx-auto mt-6 max-w-3xl font-display text-5xl font-bold tracking-tight text-balance sm:text-7xl'
+            'Your Linux desktop, '
+            span class: 'brand-text', 'on your Mac.'
+          p class: 'mx-auto mt-6 max-w-2xl text-lg text-pretty text-secondary sm:text-xl'
+            'Use a Linux computer from your Mac as if it were in front of you, with the responsiveness of game streaming and the conveniences of a remote desktop. Streaming at the speed of Lyte.'
+          div class: 'mt-10 flex flex-col items-center justify-center gap-4 sm:flex-row'
+            a href: DOWNLOAD, class: 'flex items-center gap-2.5 rounded-xl bg-accent px-6 py-3.5 font-semibold text-on-accent shadow-lg shadow-blue-brand/25 transition hover:-translate-y-0.5 hover:bg-accent-hover'
+              Icon name: 'download', class: 'size-5'
+              'Download for Mac'
+            div class: 'w-full max-w-md min-w-0 text-left'
+              Command text: INSTALL
+          p class: 'mt-5 text-sm text-tertiary', 'macOS 15 or later on Apple silicon · Signed and notarized by Apple · Updates itself'
+
+          div class: 'mx-auto mt-16 max-w-5xl'
+            Hero
+
+        # Features.
+        section id: 'features', class: 'border-t border-surface bg-surface'
+          div class: 'mx-auto max-w-6xl px-5 py-24'
+            Heading eyebrow: 'What you get', title: 'As if it were in front of you', lead: 'Picture, sound, keyboard, pointer, clipboard and files, in one Mac window.'
+            div class: 'mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3'
+              for feature in FEATURES
+                Feature icon: feature.icon, title: feature.title, text: feature.text
+
+        # How it works.
+        section id: 'wire', class: 'border-y border-surface'
+          div class: 'mx-auto grid max-w-6xl items-center gap-14 px-5 py-24 lg:grid-cols-2'
+            div class: 'min-w-0'
+              p class: 'text-sm font-semibold tracking-wide text-accent uppercase', 'How it works'
+              h2 class: 'mt-3 font-display text-3xl font-bold tracking-tight text-balance sm:text-4xl', 'One protocol, both ends'
+              p class: 'mt-4 text-lg text-secondary', 'Lyte is a Mac app and a Linux host made for each other. They speak one encrypted protocol, Lyte-UDP, with no VNC or RDP underneath.'
+              ul class: 'mt-8 space-y-3 text-secondary'
+                for line in ['Hardware video at both ends, shown on a steady beat', 'Good and Best picture settings; Best keeps small text sharp', 'Written in Swift, with C only where it meets the hardware']
+                  li class: 'flex items-start gap-3'
+                    Icon name: 'check', class: 'mt-1 size-4.5 shrink-0 text-accent'
+                    span line
+              a href: "#{REPO}/blob/main/docs/ARCHITECTURE.md", class: 'mt-8 inline-flex items-center gap-2 font-semibold text-accent hover:text-accent-hover'
+                'Read the architecture'
+                Icon name: 'arrow-right', class: 'size-4'
+            div class: 'min-w-0'
+              Wire
+
+        # Getting started, in four steps, and the keys.
+        section id: 'start', class: 'border-b border-surface bg-surface'
+          div class: 'mx-auto max-w-6xl px-5 py-24'
+            Heading eyebrow: 'Get started', title: 'A Mac app and a Linux host'
+            ol class: 'mt-14 grid gap-8 sm:grid-cols-2 lg:grid-cols-4'
+              for step, i in STEPS
+                li
+                  span class: 'flex size-8 items-center justify-center rounded-full bg-accent-soft text-sm font-bold text-accent', "#{i + 1}"
+                  h3 class: 'mt-4 font-semibold', step.title
+                  p class: 'mt-2 text-sm/6 text-secondary', step.text
+            p class: 'mt-10 text-center'
+              a href: "#{REPO}/blob/main/Host/INSTALL.md", class: 'inline-flex items-center gap-2 font-semibold text-accent hover:text-accent-hover'
+                'Set up the Linux host'
+                Icon name: 'arrow-right', class: 'size-4'
+            dl class: 'mx-auto mt-16 grid max-w-4xl gap-x-10 gap-y-4 border-t border-surface pt-10 sm:grid-cols-2'
+              for key in KEYS
+                div class: 'flex items-baseline justify-between gap-4 text-sm'
+                  dt class: 'shrink-0 font-semibold', key[0]
+                  dd class: 'text-right text-secondary', key[1]
+
+        # Security.
+        section id: 'trust', class: 'mx-auto max-w-6xl px-5 py-24'
+          Heading eyebrow: 'Security', title: 'Yours, end to end'
+          div class: 'mt-14 grid gap-5 md:grid-cols-3'
+            for item in TRUST
+              Feature icon: item.icon, title: item.title, text: item.text
+
+        # Install.
+        section id: 'download', class: 'px-5 pb-24'
+          div class: 'relative mx-auto max-w-4xl overflow-hidden rounded-3xl brand-gradient px-6 py-16 text-center text-white shadow-2xl sm:px-16'
+            div class: 'absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgb(255_255_255/0.25),transparent_65%)]'
+            div class: 'relative'
+              img src: 'icon.svg', alt: '', class: 'mx-auto size-20 drop-shadow-xl'
+              h2 class: 'mt-6 font-display text-3xl font-bold tracking-tight sm:text-4xl', 'Get Lyte. It’s free.'
+              p class: 'mx-auto mt-4 max-w-xl text-lg text-balance text-white/85', 'Download it, run the installer, or use Homebrew; however it arrives, it keeps itself up to date.'
+              div class: 'mx-auto mt-10 flex max-w-xl flex-col items-center gap-4'
+                a href: DOWNLOAD, class: 'flex items-center gap-2.5 rounded-xl bg-white px-6 py-3.5 font-semibold text-blue-brand shadow-lg transition hover:-translate-y-0.5'
+                  Icon name: 'download', class: 'size-5'
+                  "Download Lyte #{VERSION}"
+                div class: 'w-full min-w-0 text-left'
+                  Command text: INSTALL
+                div class: 'w-full min-w-0 text-left'
+                  Command text: BREW
+              p class: 'mt-6 text-sm text-white/75', 'macOS 15 Sequoia or later · Apple silicon'
+
+      # The foot of the page.
+      footer class: 'border-t border-surface'
+        div class: 'mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 py-10 text-sm text-tertiary sm:flex-row'
+          div class: 'flex items-center gap-2.5'
+            img src: 'icon.svg', alt: '', class: 'size-6'
+            span "Lyte #{VERSION} · MIT License"
+          div class: 'flex gap-6'
+            a href: REPO, class: 'hover:text-primary', 'GitHub'
+            a href: "#{REPO}/releases", class: 'hover:text-primary', 'Releases'
+            a href: "#{REPO}/blob/main/CHANGELOG.md", class: 'hover:text-primary', 'Changelog'
+            a href: "#{REPO}/issues", class: 'hover:text-primary', 'Report an issue'

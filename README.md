@@ -7,6 +7,7 @@
 <p align="center"><em>Streaming at the speed of Lyte.</em></p>
 
 <p align="center">
+  <a href="https://shreeve.github.io/lyte/">Website</a> ·
   <a href="https://github.com/shreeve/lyte/releases/latest">Latest release</a> ·
   <a href="#install">Install</a> ·
   <a href="#using-lyte">Using Lyte</a> ·

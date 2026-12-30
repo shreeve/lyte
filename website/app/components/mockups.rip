@@ -1,0 +1,85 @@
+# The page's pictures of Lyte at work, drawn in HTML rather than screenshots, so they stay sharp
+# at any size. Sizes are in container units (cqw), so each picture scales as one.
+
+import { Icon } from './icon.rip'
+
+# A Linux desktop in Lyte's window on a Mac: GNOME's top bar, a terminal, and a file window.
+export Hero = component
+  render
+    div class: '@container glow overflow-hidden rounded-2xl border border-white/15 bg-[#0c1530] text-left text-white', role: 'img', aria-label: 'A drawing of a Linux desktop, with a terminal and a file window, inside a Lyte window on a Mac'
+      # The Mac's title bar.
+      div class: 'flex items-center gap-[0.8cqw] bg-[#22262f] px-[1.6cqw] py-[1.1cqw]'
+        for color in ['bg-[#ff5f57]', 'bg-[#febc2e]', 'bg-[#28c840]']
+          span class: ['size-[1.2cqw] rounded-full', color]
+        span class: 'flex-1 pr-[5cqw] text-center text-[1.35cqw] font-semibold text-white/80', 'workstation'
+      # The Linux desktop.
+      div class: 'relative aspect-[16/9] bg-[linear-gradient(150deg,#06225f,#0a4fd0_48%,#1aa5ee_82%,#7fe2ff)]'
+        div class: 'flex items-center justify-between bg-black/75 px-[1.6cqw] py-[0.6cqw] text-[1.15cqw] font-medium'
+          span class: 'flex items-center gap-[0.5cqw]'
+            span class: 'h-[0.8cqw] w-[2.4cqw] rounded-full bg-white'
+            span class: 'size-[0.8cqw] rounded-full bg-white/45'
+          span 'Dec 30  9:41 AM'
+          span class: 'flex items-center gap-[0.8cqw]'
+            Icon name: 'wifi', class: 'size-[1.4cqw]'
+            Icon name: 'volume', class: 'size-[1.4cqw]'
+        # Files.
+        div class: 'absolute top-[13%] right-[6%] w-[44%] overflow-hidden rounded-[1cqw] bg-[#fafafb] text-[#2d2f36] shadow-2xl'
+          div class: 'flex items-center justify-between bg-[#ebebee] px-[1.4cqw] py-[0.9cqw] text-[1.2cqw] font-semibold'
+            span 'Projects'
+            span class: 'text-[#777]', '×'
+          div class: 'grid grid-cols-4 gap-[1.6cqw] p-[2cqw]'
+            for name in ['assets', 'docs', 'engine', 'models', 'notes', 'render', 'scripts', 'tests']
+              div class: 'text-center text-[1.05cqw]'
+                svg class: 'mx-auto w-[4.4cqw]', viewBox: '0 0 20 17', aria-hidden: 'true'
+                  path d: 'M1 3a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z', fill: '#2f7fe0'
+                  path d: 'M1 6h18v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z', fill: '#63a8f5'
+                div class: 'mt-[0.4cqw]', name
+        # A terminal.
+        div class: 'absolute bottom-[9%] left-[6%] w-[52%] overflow-hidden rounded-[1cqw] bg-[#15161c] font-mono text-[1.25cqw] leading-[1.75] shadow-2xl ring-1 ring-white/10'
+          div class: 'flex items-center justify-between bg-[#2a2c35] px-[1.4cqw] py-[0.8cqw] font-sans text-[1.2cqw] font-semibold'
+            span 'Terminal'
+            span class: 'text-white/50', '×'
+          div class: 'p-[1.6cqw] whitespace-pre'
+            div
+              span class: 'text-[#7fe2a0]', 'you@workstation'
+              span class: 'text-white/60', ':~/Projects$ '
+              'make test'
+            div class: 'text-white/60', 'Building engine, render, models'
+            div class: 'text-white/60', 'Running tests'
+            div class: 'text-[#7fe2a0]', 'All tests passed'
+            div
+              span class: 'text-[#7fe2a0]', 'you@workstation'
+              span class: 'text-white/60', ':~/Projects$ '
+              span class: 'inline-block h-[1.4cqw] w-[0.7cqw] translate-y-[0.25cqw] bg-white/85'
+
+# One lane of the wire: a label, and sealed packets crossing one way or the other.
+Lane = component
+  @label: string
+  @back?: boolean := false
+  @seconds: number
+  render
+    div class: 'flex items-center gap-4'
+      span class: 'w-28 shrink-0 text-right text-xs font-medium text-secondary sm:w-36', label
+      div class: ['relative h-2 flex-1 rounded-full bg-muted', if back then 'rotate-180' else '']
+        for n in [0, 1, 2]
+          span class: 'absolute top-0 -ml-2 h-2 w-4 rounded-full brand-gradient', style: "animation: packet #{seconds}s linear #{-n * seconds / 3}s infinite; left: #{15 + n * 30}%"
+
+# The two ends, and what crosses between them.
+export Wire = component
+  render
+    div class: 'rounded-2xl border border-surface bg-surface p-6 shadow-lg sm:p-8', role: 'img', aria-label: 'Picture and sound travel from the Linux host to the Mac; keys and pointer travel back; clipboard and files go both ways. All of it is encrypted.'
+      div class: 'flex items-center justify-between text-sm font-semibold'
+        span class: 'flex items-center gap-2.5'
+          Icon name: 'server', class: 'size-5 text-accent'
+          'Linux host'
+        span class: 'flex items-center gap-2.5'
+          'Your Mac'
+          Icon name: 'monitor', class: 'size-5 text-accent'
+      div class: 'mt-8 space-y-6'
+        Lane label: 'Picture (HEVC)', seconds: 2.1
+        Lane label: 'Sound (Opus)', seconds: 2.7
+        Lane label: 'Keys and pointer', seconds: 2.4, back: true
+        Lane label: 'Clipboard, files', seconds: 4.5
+      p class: 'mt-8 flex items-center justify-center gap-2 text-sm text-tertiary'
+        Icon name: 'lock', class: 'size-4'
+        'Every packet sealed, over plain UDP'

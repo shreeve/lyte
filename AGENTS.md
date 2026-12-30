@@ -200,4 +200,5 @@ Operational detail and the reasons behind each rule:
 | `TODO.md` | Deferred work only; never completed narrative |
 | `CHANGELOG.md` | User-visible changes per release; the release script publishes each version's section |
 | `LICENSE` | Legal terms; never paraphrase or consolidate it |
+| `website/README.md` | The product page: how it is built, previewed and deployed |
 | `docs/README.md` | Catalog of living docs, binding decisions and history, with status |

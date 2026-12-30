@@ -1,6 +1,6 @@
 # Lyte handoff
 
-Reference snapshot, 2026-12-19. Start on `main`. Read [AGENTS.md](AGENTS.md),
+Reference snapshot, 2026-12-30. Start on `main`. Read [AGENTS.md](AGENTS.md),
 check `git status -sb`, then use the [catalog](docs/README.md) for the
 current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
 
@@ -8,7 +8,8 @@ current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
 
 - Latest published Mac app is **0.7.2** ([changes](CHANGELOG.md)). The owner
   publishes releases with the script Lyte shares with the owner's other Mac
-  apps ([release guide](docs/RELEASING.md)).
+  apps ([release guide](docs/RELEASING.md)). A push to `main` that changes
+  `website/dist` deploys the [website](website/README.md).
 - Interactive development builds now start Sparkle. Diagnostics omit both
   updater keys. Local builds use `.build/Lyte.app`. Quit any installed
   copy before launching one.
