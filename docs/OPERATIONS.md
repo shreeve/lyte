@@ -87,7 +87,8 @@ rsync -a --delete --exclude .build Wire/   pup:src/Wire/
 rsync -a --delete --exclude .build Common/ pup:src/Common/
 rsync -a --delete --exclude .build Host/   pup:src/lyte-host/
 ssh pup 'cd ~/src/lyte-host && \
-  LD_LIBRARY_PATH=$HOME/.local/lib/swift-compat swift build -c release -Xswiftc -warnings-as-errors'
+  LD_LIBRARY_PATH=$HOME/.local/lib/swift-compat ripsaw run -j lyte:build -t 30m -- \
+  swift build -c release -Xswiftc -warnings-as-errors'
 ```
 
 The `LD_LIBRARY_PATH` shim exists only for Swift 6.1.2's build tools, which
