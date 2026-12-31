@@ -178,6 +178,33 @@ final class BrowserPlayoutTests: XCTestCase {
         XCTAssertNil(playout.idrRequestDue(nowMicros: 1 << 40))
     }
 
+    /// A keyframe behind a lost frame waits for it, and on a still screen
+    /// nothing follows. When the tick gives up on the lost frame the
+    /// keyframe is too late to be shown, so it must not pass for the
+    /// answer: the same tick asks for another.
+    func testAKeyframeHeldTooLongIsAskedForAgain() throws {
+        let host = BrowserHostPeer()
+        let (client, _) = try host.readyClient()
+        let corpus = try Self.corpus()
+        XCTAssertEqual(
+            try host.sendFrame(corpus[0], keyframe: true, to: client).count, 1)
+        try host.session.ingestVideoFrame(
+            corpus[1], captureTimestampMicroseconds: host.hostMicros,
+            isKeyframe: false, now: host.hostMicros * 1_000)
+        for _ in 0..<50 {
+            host.advance(microseconds: 1_000)
+            _ = host.drain()
+        }
+        XCTAssertEqual(
+            try host.sendFrame(corpus[0], keyframe: true, to: client).count, 0)
+
+        XCTAssertEqual(client.counters.idrRequestsSent, 0)
+        host.advance(microseconds: 1_000_000)
+        let step = client.tick(nowMicros: host.nowMicros)
+        XCTAssertEqual(step.scheduled, [])
+        XCTAssertEqual(client.counters.idrRequestsSent, 1)
+    }
+
     /// A catch-up burst flushes presentation while nothing is queued: the
     /// flush still owes the stream an IDR, or every later frame is refused.
     func testFlushWithNothingQueuedStillRequestsIdr() throws {
