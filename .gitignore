@@ -19,3 +19,6 @@ xcuserdata/
 
 # Python bytecode caches (Scripts test tooling)
 __pycache__/
+
+# Lean build output (lean/)
+.lake/
