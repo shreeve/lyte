@@ -290,6 +290,23 @@ final class RoamingPolicyTests: XCTestCase {
 
     // MARK: Dial answers only settle dials the policy issued
 
+    /// A path change waives the wait on a same-address sighting already in
+    /// hand: the redial comes now, not at the next scan.
+    func testPathChangeDialsTheSightingInHand() {
+        var policy = makePolicy()
+        _ = policy.sessionEstablished(
+            address: "10.0.0.60", port: 41_161, now: 0)
+        _ = policy.wentSilent(now: 0)
+        XCTAssertEqual(policy.tick(now: 3_000_000), [.beginScan])
+        XCTAssertEqual(
+            policy.scanCompleted(
+                sightings: [sighting("10.0.0.60")], now: 3_500_000),
+            [], "a merely silent session waits out the threshold")
+        XCTAssertEqual(
+            policy.pathChanged(now: 3_600_000),
+            [.dial(address: "10.0.0.60", port: 41_161, discovered: true)])
+    }
+
     func testDialFailureWithNoDialInFlightIsInert() {
         var policy = makePolicy()
         _ = policy.sessionEstablished(
