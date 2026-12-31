@@ -25,6 +25,7 @@ Sparkle shows in the update window (docs/RELEASING.md).
 - **No blurry minutes after a Linux host starts.** While the host's clock was
   being set, Lyte mistook the correction for a congested network and cut the
   picture's bitrate, from 50 to 16 Mbps in one case.
+
 - **A lost frame doesn't freeze the picture.** On a still, silent screen, losing
   one frame looked like a dead network: the host stopped the video, waited
   up to a second to hear from the Mac, and came back at half the bitrate. The

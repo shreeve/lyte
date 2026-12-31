@@ -1,11 +1,12 @@
-# The transport's counters and reliable delivery, proved in Lean
+# Lyte's protocol rules, proved in Lean
 
 Lean 4 models of the replay window, counter reconstruction, and nonces in
 [`NoiseTransport.swift`](../Wire/Sources/LyteWire/Crypto/Noise/NoiseTransport.swift),
 and of the ordered stream in
-[`ArqEndpoint.swift`](../Wire/Sources/LyteWire/Arq/ArqEndpoint.swift), with proofs
-about them and a check that the Swift agrees. Nothing here ships, and
-building Lyte does not need Lean.
+[`ArqEndpoint.swift`](../Wire/Sources/LyteWire/Arq/ArqEndpoint.swift), and of the
+rules for freezing, changing network path, and finding a lost host, with proofs about
+them and a check that the Swift agrees. Nothing here ships, and building Lyte does not
+need Lean.
 
 ```sh
 brew install elan-init     # once; elan fetches the version in lean-toolchain
@@ -41,6 +42,47 @@ either end chooses to send, so for every timer and resend rule.
 | [`ack_never_refused`](Lyte/Reliable.lean) | An honest ACK is never taken for a forgery |
 | [`accepted_in_reach`](Lyte/Reliable.lean) | The replay window refuses datagrams 64 or more behind the newest, which keeps the stream's 16-bit numbers unambiguous |
 
+### Freezing and recovering
+
+[`Freeze.lean`](Lyte/Freeze.lean) models `SessionStateMachine`, and the host's lane with
+its probes over a path that stops and starts. The timed results take three figures: how
+late the shell may be to a timer, the longest round trip, and when the path came back.
+
+| Theorem | Says |
+|---|---|
+| `live_path_never_freezes` | While beacons get through, a session never freezes, whatever else is lost and however still the screen |
+| `freeze_ends_soon`, `shipped_figures` | Once the path is back, a freeze ends within 100 ms, the shell's lateness, and one round trip: 310 ms for a shell 10 ms late and a 200 ms round trip |
+| `dead_path_freezes` | A path that is really dead does freeze the session, one bar after the unanswered send |
+| `one_keyframe_per_freeze` | Video stops only on entering a freeze, and every restart brings exactly one keyframe |
+| `mode_is_what_was_sent` | The host's mode is always the last one it sent |
+| `deadline_exact`, `closed_stays` | A timer neither spins nor is slept through, and a closed session stays closed |
+| `time_passes` | The promises never stop the clock, so the timed results are not empty |
+
+### Changing network path
+
+[`Path.lean`](Lyte/Path.lean) models `PathValidator`, whoever sends it what.
+
+| Theorem | Says |
+|---|---|
+| `only_proven_paths` | Media goes only to the first path, or to one that returned the token minted for it |
+| `never_amplifies` | A path being checked is never sent more than three times what it sent, resent challenges included |
+| `answer_moves_video`, `every_move_brings_a_keyframe` | The right answer moves media at once, with a keyframe and the old path kept as the fallback |
+| `straggler_cannot_flip` | Only a datagram sent after the newest one the present path delivered on its channel moves media back |
+| `no_spin`, `nothing_before_next` | A timer leaves nothing due, and nothing is due before it |
+
+### Finding the host again
+
+[`Roam.lean`](Lyte/Roam.lean) models `RoamingPolicy`, whatever scans, dials, timers, and
+network changes report, in any order.
+
+| Theorem | Says |
+|---|---|
+| `always_hunting` | A client that lost its session is dialing, or will within 30 s, for as long as it takes |
+| `search_never_stalls` | While it looks, a scan is under way, scheduled, or waiting on a dial |
+| `healthy_session_is_kept` | Nothing but its own end or Reconnect gives up a session that is not silent |
+| `path_change_dials_sighting` | On a silent session, a network change at once dials a host already in sight |
+| `no_spin` | Two passes at one instant finish the work due then |
+
 All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
@@ -51,8 +93,14 @@ All of them rest on Lean's three standard axioms only; the script fails otherwis
 - **Honest ends, for delivery.** Every accepted datagram comes from the peer, by
   `accepted_is_authentic`, and the peer runs this code. A message over the size
   limit, which `send` refuses, is not modeled.
-- **Only the ordered stream.** One-shot groups are not modeled. Neither is time: that
-  a timer always fires soon enough is tested, not proved.
+- **Only the ordered stream.** One-shot groups are not modeled. Neither is time in
+  reliable delivery: that a resend timer fires soon enough is tested, not proved.
+- **For freezing,** whole microseconds, and an answer that comes while its beacon is
+  still among the 32 the host remembers: about 1.6 s while it probes.
+- **For paths,** that nobody guesses a random 64-bit token, and that a channel's
+  sequence numbers in question lie within 32,767 of each other.
+- **For finding the host,** that the driver answers every scan and dial, and ports and
+  identities are left out of the model.
 - **Fewer than 2^64 datagrams per channel.** Counters are natural numbers here and
   `UInt64` in Swift.
 
@@ -66,5 +114,8 @@ replays them, about 68,000 steps, through a real pair of transports with real
 encryption. [`ArqCases.lean`](ArqCases.lean) does the same for the ordered stream,
 through the 16-bit wrap and with segments and ACKs no honest end would send, and
 [`LeanArqTests`](../Wire/Tests/LyteWireTests/Arq/LeanArqTests.swift) replays its
-175,000 steps through a real pair of endpoints. That is strong evidence, not proof:
-they cover the runs they make.
+175,000 steps through a real pair of endpoints. [`FreezeCases.lean`](FreezeCases.lean),
+[`PathCases.lean`](PathCases.lean), and [`RoamCases.lean`](RoamCases.lean) do it for the
+session machine and the host's lane, the path validator, and the roaming policy: random
+runs, about 135,000 steps, with times that fall on, just before, and just after each
+deadline. That is strong evidence, not proof: they cover the runs they make.
