@@ -352,8 +352,9 @@ public enum SessionDropReason: Equatable, Sendable {
     /// media-path evidence (an authenticated arrival) but never fed to the
     /// estimator.
     case malformedFeedback
-    /// A 0x18 routing request without hostAudioRouting agreed — the peer
-    /// used a capability it never negotiated. Dropped loud, never fatal.
+    /// A 0x18 routing request without hostAudioRouting agreed, or for
+    /// `.streamOff` without audioStreamOff — the peer used a capability it
+    /// never negotiated. Dropped loud, never fatal.
     case audioRoutingNotNegotiated
     /// A 0x1A clipboard set without clipboardText agreed. Dropped loud,
     /// never fatal.
@@ -1723,7 +1724,10 @@ public final class Session {
             }
             // A request without hostAudioRouting agreed by both ends uses
             // a capability never negotiated: dropped loud, never fatal.
-            guard agrees(\.hostAudioRouting) else {
+            // Mode 0x04 needs key 14 too.
+            guard agrees(\.hostAudioRouting),
+                  request.mode != .streamOff || agrees(\.audioStreamOff)
+            else {
                 return drop(.audioRoutingNotNegotiated)
             }
             counters.audioRoutingRequestsReceived += 1
