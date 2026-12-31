@@ -57,6 +57,8 @@ final class SingleOwnerTests: XCTestCase {
                     owner: .declarer(of: "SystemMonotonicClock")),
         ConfinedUse(tokens: ["clock_gettime", "(", "CLOCK_MONOTONIC"],
                     owner: .declarer(of: "SystemMonotonicClock")),
+        ConfinedUse(tokens: ["clock_gettime", "(", "CLOCK_MONOTONIC_RAW"],
+                    owner: .declarer(of: "SystemMonotonicClock")),
         ConfinedUse(tokens: ["ContinuousClock", ".", "now"],
                     owner: .declarer(of: "SystemMonotonicClock")),
         // One SHA-256: LyteCore's, and swift-crypto's behind Wire's Noise.

@@ -22,6 +22,10 @@ Sparkle shows in the update window (docs/RELEASING.md).
   again with every reply that came back, dozens of times in one round
   trip. It goes again a few times at most.
 
+- **No blurry minutes after a Linux host starts.** While the host's clock was
+  being set, Lyte mistook the correction for a congested network and cut the
+  picture's bitrate, from 50 to 16 Mbps in one case.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a
