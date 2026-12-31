@@ -19,9 +19,8 @@ then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 - `ssh pup` reaches the Wi-Fi host at `10.0.0.249`. Avahi uses IPv4.
   `lyte-host.service` listens on UDP 41151. The installed link points to
-  `/usr/local/lib/lyte/versions/5deb1645ba39/lyte-host` (`4a3ca5e7`); the
-  previous version is `578219f1366f`. Keep the service,
-  `/etc/lyte/host.conf` and identity untouched. See [operations](docs/OPERATIONS.md).
+  `/usr/local/lib/lyte/versions/5deb1645ba39/lyte-host` (`4a3ca5e7`). Keep the
+  service, `/etc/lyte/host.conf` and identity untouched. See [operations](docs/OPERATIONS.md).
 - Janus 1.19.0 runs as user service `janus.service`. The site in
   `~/.config/janus/sites/lyte.caddy` serves `~/lyte-www` at `https://lyte.local/`
   and relays `/lyte` to UDP 127.0.0.1:41151. Staging is manual.
