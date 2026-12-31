@@ -29,12 +29,13 @@ final class SystemMonotonicClockTests: XCTestCase {
     }
 
     #if os(Linux)
-    func testLinuxProviderPreservesClockMonotonicDomain() {
+    /// Time sync steers CLOCK_MONOTONIC but never the raw clock.
+    func testLinuxClockIsTheOneTimeSyncNeverSteers() {
         var before = timespec()
         var after = timespec()
-        _ = clock_gettime(CLOCK_MONOTONIC, &before)
+        _ = clock_gettime(CLOCK_MONOTONIC_RAW, &before)
         let shared = SystemMonotonicClock.nowNanoseconds
-        _ = clock_gettime(CLOCK_MONOTONIC, &after)
+        _ = clock_gettime(CLOCK_MONOTONIC_RAW, &after)
 
         let beforeNanoseconds = UInt64(before.tv_sec) * 1_000_000_000
             + UInt64(before.tv_nsec)
