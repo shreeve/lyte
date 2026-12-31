@@ -21,9 +21,9 @@
 //     host feeds `.ratchetConverged`, so the host stays ACTIVE.
 //   - IDLE, input or damage → WAKE: mode=active, next damage frame is an
 //     IDR paced at `.lastGoodRate`.
-//   - ACTIVE/IDLE, `blackoutSilence` with no media-path evidence (feedback
-//     or audio acks — never the 1 Hz beacon) → FROZEN: datagram video
-//     stops, audio continues as the path probe, CTRL stays alive. With
+//   - ACTIVE/IDLE, `blackoutSilence` with no media-path evidence (feedback,
+//     or the echo of a beacon this end sent) → FROZEN: datagram video
+//     stops, audio continues, CTRL stays alive. With
 //     `silenceCountsFromUnansweredSend`, silence is counted only from the
 //     first media send no evidence has answered yet: a sender that sent
 //     nothing is owed nothing, so a still screen never freezes.
@@ -47,7 +47,7 @@
 
 public struct SessionMachineConfig: Hashable, Sendable {
     /// The blackout detector: this long with no media-path evidence
-    /// (feedback datagrams, audio acks) freezes the session while
+    /// (feedback datagrams, beacon echoes) freezes the session while
     /// ACTIVE or IDLE.
     public var blackoutSilenceMicroseconds: Int64
     /// Silence bar while RECOVERY, clamped to ≥ the ACTIVE bar. Default
@@ -157,13 +157,13 @@ public enum SessionAction: Hashable, Sendable {
 /// Everything the shell can tell the machine; one enum so tests can
 /// enumerate state × input × role exhaustively.
 public enum SessionInput: Hashable, Sendable {
-    /// A media-path proof arrived: a feedback datagram or an audio
-    /// ack. Feeds the 350 ms blackout detector and the liveness clock;
-    /// exits FROZEN.
+    /// Proof that the path carries datagrams both ways: a feedback
+    /// datagram, or the echo of a beacon this end sent. Feeds the 350 ms
+    /// blackout detector and the liveness clock; exits FROZEN.
     case mediaPathEvidence
-    /// Any other authenticated peer arrival (beacon echo, ARQ ack,
-    /// sealed CTRL). Feeds the liveness clock and exits FROZEN, but
-    /// deliberately NOT the blackout detector: 1 Hz beacons cannot drive it.
+    /// Any other authenticated peer arrival (ARQ ack, sealed CTRL). Feeds
+    /// the liveness clock and exits FROZEN, but not the blackout detector:
+    /// the peer may send it whether or not it hears this end.
     case ctrlEvidence
     /// A media datagram left for the peer (sender). Under
     /// `silenceCountsFromUnansweredSend` the first one after the last
@@ -388,7 +388,7 @@ public struct SessionStateMachine<ClockDomain>: Sendable {
     }
 
     /// Where the blackout bar is measured from; nil when nothing is owed.
-    private var silenceAnchor: Instant? {
+    public var silenceAnchor: Instant? {
         config.silenceCountsFromUnansweredSend && role == .mediaSender
             ? unansweredSendAt : lastMediaEvidenceAt
     }

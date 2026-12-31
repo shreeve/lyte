@@ -226,7 +226,7 @@ after the handshake unless noted).
 | Type | Message | Direction | Carriage | Vector file |
 |---|---|---|---|---|
 | 0x00 | invalid (never assigned) | — | — | — |
-| 0x01 | ClockBeacon | host → client | bare, 1 Hz | `beacon-v1.json` |
+| 0x01 | ClockBeacon | host → client | bare, 1 Hz, and faster to probe a silent path | `beacon-v1.json` |
 | 0x02 | BeaconEcho | client → host | bare | `beacon-v1.json` |
 | 0x03 | PathChallenge | host → client | bare, on the probed tuple | `session-v1.json` |
 | 0x04 | PathResponse | client → host | bare | `session-v1.json` |
@@ -306,6 +306,8 @@ Pinned by `arq-v1.json`.
 - Path migration: a datagram from a new tuple carrying the connection-id
   TLV draws a PathChallenge (0x03) after it unseals; a matching
   PathResponse (0x04) promotes the tuple, and video restarts from an IDR.
+  An unanswered challenge is sent again every 200 ms for 1 s, never past
+  three times the bytes the tuple has sent.
   The previous primary stays the fallback for 3 s: a datagram from it
   takes the path back only when its authenticated channel seq is newer
   than the newest the new primary delivered on that channel, so a
@@ -315,7 +317,11 @@ Pinned by `lifecycle-v1.json` and `session-v1.json`.
 
 ## Clock and feedback
 
-The host sends a ClockBeacon every second; the client echoes it, and
+The host sends a ClockBeacon every second, and every 50 ms while the path
+is silent: from 100 ms after a media send nothing has answered, and all
+through a freeze (`SessionPathProbe`). Any echo of one proves the path, so a
+lost frame does not freeze a live session and a freeze ends soon after the
+path returns. The client echoes every beacon, and
 `ClientHostClock` (`LyteClientSession`) fits offset and skew from the four
 timestamps; it drops implausible samples and clamps the fitted skew, so a
 frozen or lying host clock cannot derail the fit. The host measures

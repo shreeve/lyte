@@ -47,8 +47,11 @@ public struct SessionConfig: Sendable {
     public var rateBitsPerSecond: Int
     public var regime: FecRegime
     public var pacerQuantumNS: UInt64
-    /// Default 1 Hz; a beacon also goes out at establishment.
+    /// Default 1 Hz; a beacon also goes out at establishment, and extra
+    /// ones probe a silent path (`SessionPathProbe`). `beaconsOffNS` sends
+    /// only the first.
     public var beaconIntervalNS: UInt64
+    public static let beaconsOffNS: UInt64 = 1 << 62
     public var path: PathValidatorConfig
     /// Reliable-CTRL knobs. The session injects its connection-id-tagged
     /// CTRL plaintext ceiling at init; the endpoint packs to it.
@@ -886,7 +889,7 @@ public final class Session {
         switch envelope.channel {
         case .ctrl:
             // Authenticated CTRL is liveness/FROZEN-exit evidence, but not
-            // the 350 ms detector's (1 Hz beacons cannot drive it).
+            // the 350 ms detector's; `accept(echo:)` feeds that one.
             events += runLifecycle(
                 .ctrlEvidence, now: now, hostMicroseconds: hostMicroseconds
             )
@@ -1154,11 +1157,10 @@ public final class Session {
     /// packet), each sealed with the header bytes as AAD and enqueued at
     /// PacerClass.audio, above every video class.
     ///
-    /// Audio flows in ACTIVE, IDLE, FROZEN and RECOVERY: it is the path
-    /// probe while video is frozen, its 5 ms cadence lets the client's
-    /// blackout detector run at 350 ms, and it is the always-on
-    /// queue-delay sensor. Only `closed` suppresses (counted, never
-    /// thrown). Throws what the framer/seal path throws.
+    /// Audio flows in ACTIVE, IDLE, FROZEN and RECOVERY: its 5 ms cadence
+    /// lets the client's blackout detector run at 350 ms, and while it
+    /// plays it is the queue-delay sensor. Only `closed` suppresses
+    /// (counted, never thrown). Throws what the framer/seal path throws.
     @discardableResult
     public func ingestAudioPacket(
         _ packet: [UInt8],
@@ -2262,6 +2264,10 @@ public final class Session {
         return events
     }
 
+    private var probesSilentPath: Bool {
+        config.beaconIntervalNS < SessionConfig.beaconsOffNS
+    }
+
     /// When the current silence earns `.inputSilenceElapsed`; nil once it
     /// has, or before any arrival.
     private var inputSilenceDeadline: UInt64? {
@@ -2283,6 +2289,13 @@ public final class Session {
         ) {
             events += emitBeacon(
                 beacon, now: now, hostMicroseconds: hostMicroseconds
+            )
+            lifecycleLane.noteBeacon(at: now)
+        }
+        if probesSilentPath, lifecycleLane.takeDueProbe(now: now) {
+            events += emitBeacon(
+                beaconClock.makeProbeBeacon(hostMicroseconds: hostMicroseconds),
+                now: now, hostMicroseconds: hostMicroseconds
             )
         }
         events += flushInputEchoes(now: now, hostMicroseconds: hostMicroseconds)
@@ -2376,6 +2389,9 @@ public final class Session {
         }
         if isPeerConfirmed {
             fold(beaconClock.nextDeadlineNanoseconds)
+            if probesSilentPath {
+                fold(lifecycleLane.probeDeadlineNanoseconds)
+            }
             fold(inputSilenceDeadline)
             fold(ctrlArqLane.nextDeadlineNanoseconds)
             fold(bulkArqLane?.nextDeadlineNanoseconds)
@@ -2501,7 +2517,8 @@ public final class Session {
             guard let echo = try? BeaconEcho.decode(payload) else {
                 return drop(.malformedCtrl)
             }
-            return accept(echo: echo, hostMicroseconds: hostMicroseconds)
+            return accept(
+                echo: echo, now: now, hostMicroseconds: hostMicroseconds)
         case CtrlMessageType.pathResponse:
             guard let response = try? PathResponse.decode(payload) else {
                 return drop(.malformedCtrl)
@@ -2537,7 +2554,7 @@ public final class Session {
     }
 
     private func accept(
-        echo: BeaconEcho, hostMicroseconds: UInt64
+        echo: BeaconEcho, now: UInt64, hostMicroseconds: UInt64
     ) -> [SessionEvent] {
         guard let sample = beaconClock.accept(
             echo: echo, hostMicroseconds: hostMicroseconds
@@ -2552,7 +2569,10 @@ public final class Session {
             beaconSeq: echo.beaconSeq,
             offsetMicroseconds: sample.offsetMicroseconds,
             rttMicroseconds: sample.rttMicroseconds
-        )]
+        )] + runLifecycle(
+            // An echo of our own beacon proves the path both ways.
+            .mediaPathEvidence, now: now, hostMicroseconds: hostMicroseconds
+        )
     }
 
     // MARK: Outbound plumbing
