@@ -18,3 +18,8 @@ import Lyte
 #print axioms Lyte.ack_never_refused
 #print axioms Lyte.round_trip_progress
 #print axioms Lyte.accepted_in_reach
+#print axioms Lyte.one_shots
+#print axioms Lyte.next_id_free
+#print axioms Lyte.send_succeeds
+#print axioms Lyte.one_shot_ack_never_refused
+#print axioms Lyte.one_shots_never_stuck

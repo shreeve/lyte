@@ -287,7 +287,7 @@ theorem ack_complete (h : Holds sent first 1 n (n + 256) r out) {i : Nat}
 /-- A truthful ACK is never refused, and retires exactly what it reports. -/
 theorem acknowledge_holds {m : Nat} {a : Ack} (h : TxHolds sent first b count t)
     (ht : Truthful sent first m n r a) (known : ∀ i, Has sent first n r i → i < count)
-    (behind : b ≤ m + 32000) :
+    (behind : b ≤ m + 32767) :
     ∃ t' b', t.acknowledge a = some t' ∧ b ≤ b' ∧ TxHolds sent first b' count t' ∧
       TxHolds.Front first b' count t' ∧
       ∀ i, i < count → (Acked first b' count t' i ↔ Acked first b count t i ∨ a.reports m i) := by

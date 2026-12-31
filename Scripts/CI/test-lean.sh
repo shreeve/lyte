@@ -37,5 +37,6 @@ compare() {
 }
 compare TransportCases LYTE_LEAN_TRANSPORT_CASES LeanTransportTests
 compare ArqCases LYTE_LEAN_ARQ_CASES LeanArqTests
+compare OneShotCases LYTE_LEAN_ONE_SHOT_CASES LeanOneShotTests
 
 echo "Lean gate PASSED"
