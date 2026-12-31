@@ -51,6 +51,20 @@ Location Services and automatic time zone were on. Night Light and automatic
 weather location, the usual other customers, were off, so automatic time zone
 is the likely one. That was not traced.
 
+## After turning it off
+
+The next 17 minutes had no full scan, where three were due (about 00:06, 00:11
+and 00:16 on 2026-12-31), and no burst of slow pings. Of about 10,200 pings,
+22 took over 40 ms and the worst took 73 ms. This was with no stream running.
+
+Two small things remain:
+
+- **Pairs of short scans**, under 0.1 seconds each, on channels 44 and 157, one
+  to five minutes apart. At most one slow ping came with a pair. What asks for
+  them was not traced.
+- **Single slow pings about 10 seconds apart**, which look like the leftover the
+  August study saw after its fix.
+
 ## Not the August stall
 
 The [August study](20260801-075746-lyte-pup-scan-stall-study.md) found stalls

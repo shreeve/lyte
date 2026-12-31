@@ -86,6 +86,7 @@ ssh pup 'gw=$(ip route | awk "/^default/ { print \$3; exit }")
 |---|---|---|
 | Bursts of slow pings between `scan started` and `scan finished`, about 306 s apart | The host is scanning. GNOME's location service does it, most likely for the automatic time zone ([study](history/20261230-235900-pup-location-scan-stalls.md)) | Ethernet, or [turn the location service off](#pups-location-service-stays-off) |
 | Bursts about 10 s apart and no scans | The access point's radio is going silent ([study](history/20260801-075746-lyte-pup-scan-stall-study.md), first addendum) | Ethernet, or another band |
+| Pairs of scans under 0.1 s, with a slow ping at most | Untraced and minor | |
 | Few slow pings | Not the host's Wi-Fi: ping the router from the Mac the same way | |
 
 A clean result does not clear Lyte: a stream can hiccup for more than one
