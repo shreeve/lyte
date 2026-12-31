@@ -1,8 +1,8 @@
 #!/bin/bash
-# Checks the Lean model in lean/ and holds the Swift transport to it: builds
-# every proof, re-checks the compiled proofs with leanchecker, then replays
-# the model's traces through the real NoiseTransport. Needs elan (Lean's
-# toolchain manager); the version is lean/lean-toolchain.
+# Checks the Lean models in lean/ and holds the Swift to them: builds every
+# proof, re-checks the compiled proofs with leanchecker, then replays the
+# models' traces through the real NoiseTransport and ArqEndpoint. Needs elan
+# (Lean's toolchain manager); the version is lean/lean-toolchain.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -23,13 +23,19 @@ if grep -qE 'sorryAx|ofReduceBool|trustCompiler' "$work/axioms"; then
 fi
 
 echo "==> Swift against the model"
-(cd lean && lake env lean --run TransportCases.lean) > "$work/transport-cases"
-[[ -s "$work/transport-cases" ]] || fail "the model wrote no traces"
-LYTE_LEAN_TRANSPORT_CASES="$work/transport-cases" \
-    swift test --package-path Wire --scratch-path Wire/.build \
-    -Xswiftc -warnings-as-errors --filter LeanTransportTests \
-    > "$work/swift.log" 2>&1 || { tail -40 "$work/swift.log"; fail "Swift differs from the model"; }
-grep -q 'Executed 1 test, with 0 failures' "$work/swift.log" \
-    || { tail -40 "$work/swift.log"; fail "the comparison did not run"; }
+# compare MODEL VARIABLE SUITE: writes the model's traces and replays them.
+compare() {
+    (cd lean && lake env lean --run "$1.lean") > "$work/$1"
+    [[ -s "$work/$1" ]] || fail "$1 wrote no traces"
+    env "$2=$work/$1" swift test --package-path Wire --scratch-path Wire/.build \
+        -Xswiftc -warnings-as-errors --filter "$3" \
+        > "$work/swift.log" 2>&1 \
+        || { tail -40 "$work/swift.log"; fail "Swift differs from $1"; }
+    grep -q 'Executed 1 test, with 0 failures' "$work/swift.log" \
+        || { tail -40 "$work/swift.log"; fail "$3 did not run"; }
+    echo "$3: $(wc -l < "$work/$1" | tr -d ' ') trace lines"
+}
+compare TransportCases LYTE_LEAN_TRANSPORT_CASES LeanTransportTests
+compare ArqCases LYTE_LEAN_ARQ_CASES LeanArqTests
 
-echo "Lean gate PASSED ($(wc -l < "$work/transport-cases" | tr -d ' ') trace lines)"
+echo "Lean gate PASSED"

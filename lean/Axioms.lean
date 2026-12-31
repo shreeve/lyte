@@ -12,3 +12,9 @@ import Lyte
 #print axioms Lyte.send_iff
 #print axioms Lyte.no_nonce_reuse
 #print axioms Lyte.Tracker.distance_eq_toInt
+#print axioms Lyte.in_order_once
+#print axioms Lyte.drained_means_delivered
+#print axioms Lyte.never_beyond_window
+#print axioms Lyte.ack_never_refused
+#print axioms Lyte.round_trip_progress
+#print axioms Lyte.accepted_in_reach
