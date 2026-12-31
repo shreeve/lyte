@@ -163,28 +163,28 @@ final class ArqWindowTests: XCTestCase {
 
     /// Draining a queue costs O(window) per operation: a 4× deeper
     /// queue takes about 4× as long, never the 16× a per-poll walk of the
-    /// whole queue costs. (Scaling, not wall time, is the assertion.)
+    /// whole queue costs. (Scaling, not wall time, is the assertion.) The
+    /// two depths take turns, so a busy spell on the machine slows both,
+    /// and each keeps its best round.
     func testQueueDrainScalesLinearly() throws {
         func drain(_ count: Int) throws -> Duration {
-            var best = Duration.seconds(1_000)
-            for _ in 0..<3 {
-                var a = Endpoint(channel: .ctrl)
-                var b = Endpoint(channel: .ctrl)
-                let body = [UInt8](repeating: 0x41, count: 1_000)
-                for _ in 0..<count { try a.send(message: body, now: at(0)) }
-                var now: UInt64 = 0
-                let elapsed = ContinuousClock().measure {
-                    while !(a.isQuiescent && b.isQuiescent) {
-                        a.exchange(with: &b, now: at(now))
-                        now += 100
-                    }
+            var a = Endpoint(channel: .ctrl)
+            var b = Endpoint(channel: .ctrl)
+            let body = [UInt8](repeating: 0x41, count: 1_000)
+            for _ in 0..<count { try a.send(message: body, now: at(0)) }
+            var now: UInt64 = 0
+            return ContinuousClock().measure {
+                while !(a.isQuiescent && b.isQuiescent) {
+                    a.exchange(with: &b, now: at(now))
+                    now += 100
                 }
-                best = min(best, elapsed)
             }
-            return best
         }
-        let small = try drain(2_000)
-        let large = try drain(8_000)
+        var small = Duration.seconds(1_000), large = Duration.seconds(1_000)
+        for _ in 0..<8 {
+            small = min(small, try drain(2_000))
+            large = min(large, try drain(8_000))
+        }
         XCTAssertLessThan(large / small, 8.0, "\(small) → \(large)")
     }
 
