@@ -78,6 +78,16 @@ def recovery (gap : Nat) : Trace Unit := do
     sendAhead 1
     deliverLast
 
+/-- One datagram, the refusals that arm the resync (or one too few), then a real
+datagram `gap` ahead. -/
+def edge (refusals gap : Nat) : Trace Unit := do
+  sendAhead 5
+  deliverLast
+  for _ in [:refusals] do
+    forge 6
+  lose gap
+  deliverLast
+
 /-- Loss, reordering, repeats, forgeries, and jumps on both sides of the limit. -/
 def churn : Trace Unit := do
   sendAhead (← draw 65536)
@@ -103,5 +113,8 @@ def main : IO Unit := do
   for gap in [1, 63, 64, 65, 32767, 32768, 40000, 65471, 65472, 65473, 65500, 65535,
       65536, 65537, 131000, 131072, 200000, 327600, 327679, 327680, 327681, 400000] do
     trace 0 (recovery gap)
+  for refusals in [7, 8] do
+    for gap in [32768, 65535, 65536, 65537, 327679, 327680, 327681] do
+      trace 0 (edge refusals gap)
   for seed in [:300] do
     trace (seed * 7919 + 1) churn

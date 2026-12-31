@@ -153,9 +153,10 @@ extension) and `retry-v1.json`.
 The AEAD nonce is `chan u8 ‖ epoch u24 ‖ extendedCounter u64`. The
 extended counter is rebuilt from the 16-bit envelope seq, SRTP-ROC style.
 The receiver keeps a 64-deep replay window per channel and commits window
-state only after the tag verifies. After eight consecutive refusals, replays included, it
-also tries the next four forward wraps, so a long one-way gap cannot kill a
-channel; the tag arbitrates, so a forgery never moves the anchor. Rekey is
+state only after the tag verifies. After eight consecutive refusals, replays
+included, it also tries the next four forward wraps, so a long one-way gap
+cannot kill a channel; the tag arbitrates, so a forgery never moves the
+anchor. Rekey is
 a pinned primitive: Noise REKEY plus an epoch increment, with the previous
 epoch kept as a grace key. Wire v1 has no CTRL message that triggers it,
 so no v1 end rekeys and every session runs at epoch 0.
