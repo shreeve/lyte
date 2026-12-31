@@ -75,6 +75,10 @@ that can reach the reference host.
 
 ## Build on pup
 
+pup is shared. Every build, suite and gate there runs through its CPU pool,
+`ripsaw run -j PROJECT:JOB -t LIMIT -- COMMAND`, never as a plain process over
+ssh. The pup gate does this itself.
+
 The Host manifest references `../Wire` and `../Common`, so the three
 packages are synced as siblings:
 
@@ -83,7 +87,8 @@ rsync -a --delete --exclude .build Wire/   pup:src/Wire/
 rsync -a --delete --exclude .build Common/ pup:src/Common/
 rsync -a --delete --exclude .build Host/   pup:src/lyte-host/
 ssh pup 'cd ~/src/lyte-host && \
-  LD_LIBRARY_PATH=$HOME/.local/lib/swift-compat swift build -c release -Xswiftc -warnings-as-errors'
+  LD_LIBRARY_PATH=$HOME/.local/lib/swift-compat ripsaw run -j lyte:build -t 30m -- \
+  swift build -c release -Xswiftc -warnings-as-errors'
 ```
 
 The `LD_LIBRARY_PATH` shim exists only for Swift 6.1.2's build tools, which
