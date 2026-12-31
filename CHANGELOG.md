@@ -26,6 +26,11 @@ Sparkle shows in the update window (docs/RELEASING.md).
   being set, Lyte mistook the correction for a congested network and cut the
   picture's bitrate, from 50 to 16 Mbps in one case.
 
+- **No blank window when the first frame is lost.** If the network dropped
+  the whole opening frame, the window stayed blank until something else
+  asked the host for a fresh one. Lyte asks at once. The browser viewer
+  does too.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a
