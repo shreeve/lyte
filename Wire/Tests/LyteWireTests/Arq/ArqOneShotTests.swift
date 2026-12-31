@@ -144,6 +144,16 @@ final class ArqOneShotTests: XCTestCase {
         }
     }
 
+    /// The open ordered stream takes no one-shot's place.
+    func testTheOrderedStreamTakesNoOneShotPlace() throws {
+        var b = Endpoint(
+            channel: .ctrl, config: ArqConfig(maxActiveReceiveGroups: 1))
+        XCTAssertEqual(
+            b.ingest(payload: try only(0), now: at(0)).messages.count, 1)
+        XCTAssertEqual(
+            b.ingest(payload: try only(1), now: at(0)).messages.count, 1)
+    }
+
     /// A whole message in one segment.
     private func only(_ id: UInt16) throws -> [UInt8] {
         try ArqSegment(

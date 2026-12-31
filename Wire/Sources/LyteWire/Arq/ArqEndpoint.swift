@@ -76,8 +76,8 @@ public struct ArqConfig: Hashable, Sendable {
     /// hostile endless message. Not negotiated: both ends must share it,
     /// and wire v1 fixes 262,144.
     public var maxMessageByteCount: Int
-    /// Simultaneously open receive groups — protection against hostile
-    /// group spray.
+    /// Simultaneously open one-shot receive groups — protection against
+    /// hostile group spray. The ordered stream is never counted.
     public var maxActiveReceiveGroups: Int
     /// Absolute lifetime for incomplete one-shot receive groups. This keeps
     /// a retransmitting abandoned sender from pinning the admission table.
@@ -612,16 +612,16 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
             // classified, so duplicates are re-ACKed and no admitted
             // group can starve another.
             if isOneShot {
-                if recvGroups.count >= config.maxActiveReceiveGroups {
+                let streamOpen =
+                    recvGroups[ArqGroupId.orderedStream.rawValue] != nil
+                let open = recvGroups.count - (streamOpen ? 1 : 0)
+                if open >= config.maxActiveReceiveGroups {
                     events.append(.ignored(
                         .tooManyReceiveGroups(segment.group)
                     ))
                     return
                 }
-                let streamOpen =
-                    recvGroups[ArqGroupId.orderedStream.rawValue] != nil
-                if recvGroups.count - (streamOpen ? 1 : 0)
-                    >= maxOpenOneShotGroups {
+                if open >= maxOpenOneShotGroups {
                     events.append(.ignored(
                         .oneShotReceiveBudgetExhausted(segment.group)
                     ))
