@@ -36,6 +36,20 @@ Sparkle shows in the update window (docs/RELEASING.md).
   repeated if it gets lost, and a host the Mac has already found is dialed
   at once instead of after another search.
 
+- **No blank window when the first frame is lost.** If the network dropped
+  the whole opening frame, the window stayed blank until something else
+  asked the host for a fresh one. Lyte asks at once. The browser viewer
+  does too.
+
+- **The picture recovers from lost frames in one step.** Frames that
+  arrived close behind a recovery keyframe were thrown away, so the frames
+  after them could show damage or freeze until Lyte asked for a second
+  keyframe.
+
+- **No flash of garbage as a Linux host's freeze ends.** A frame the host was
+  still encoding when the network came back could be sent without the one it
+  builds on.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a

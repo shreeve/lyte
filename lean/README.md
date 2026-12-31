@@ -140,6 +140,54 @@ answer its client has already joined
 whose answer was replaced is refused for good
 ([`displaced_dial_is_refused`](Lyte/Setup.lean)), so only a fresh dial connects.
 
+### Cutting a frame into shards
+
+[`Geometry.lean`](Lyte/Geometry.lean) models `FecGeometry`, `FecGeometryTable`, and
+`FecField`.
+
+| Theorem | Says |
+|---|---|
+| `split_is_the_frame` | Laid end to end, the data shards are the frame: every byte once and in order |
+| `ladder_cuts`, `shard_fits` | Every frame the table has room for is cut, with at least one parity shard, at most 255 shards in all, and none empty or over 1,112 bytes |
+| `same_geometry` | From any one shard the receiver reads back the geometry the sender used |
+| `decoded_is_valid` | Whatever a field says, a shard is taken only with a geometry that can be cut |
+
+### Putting frames back together
+
+[`Assembly.lean`](Lyte/Assembly.lean) models `VideoAssembler`. Shards may be lost,
+repeated, and reordered, and the clock may do anything.
+
+| Theorem | Says |
+|---|---|
+| `every_number_once` | From the first number settled on, every frame is released or reported skipped, exactly once and in order |
+| `released_is_sent` | A released frame is byte for byte the one sent under that number, and enough distinct shards of it had arrived |
+| `enough_is_whole` | A frame still held is whole as soon as enough of its shards are in, whichever they are |
+| `nothing_waits_long` | A whole frame waits only for one before it, fewer than the holdback limit wait at once, and nothing is held past the stale limit |
+
+### Asking for repairs
+
+[`Repair.lean`](Lyte/Repair.lean) models `ClientNackPolicy`, one frame at a time, and the
+retry timer of `ClientIdrRecovery`.
+
+| Theorem | Says |
+|---|---|
+| `every_ask_ends` | However the answer goes missing, by the first beat after the deadline the frame has decoded or a keyframe has been asked for |
+| `impossible_is_answered` | When parity cannot save a frame, a keyframe is asked for at once, unless a repair is awaited |
+| `asked_once` | While the policy remembers a frame, it asks for each shard at most once |
+| `third_request_is_heard`, `ignored_is_answered` | The host ignores a keyframe request only while a newer keyframe may be on its way, and never three in a row on account of one |
+
+### Recovering the picture
+
+[`Keyframe.lean`](Lyte/Keyframe.lean) models the Mac client from the assembler to the
+renderer: `ClientIdrRecovery`, the session core, and the renderer handoff on its own
+queue, in every interleaving, with the renderer failing or stalling at any moment.
+
+| Theorem | Says |
+|---|---|
+| `never_torn` | The renderer is never given an inter frame without the frame before it |
+| `behind_means_asking` | Once everything on its way has landed, the client is asking for a keyframe or the renderer has the newest frame |
+| `one_keyframe_heals` | From any such state, one keyframe that gets through is shown and ends the asking |
+
 All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
@@ -168,6 +216,17 @@ All of them rest on Lean's three standard axioms only; the script fails otherwis
   not modeled.
 - **The stream and one-shots apart.** Each is proved alone. That they do not disturb
   each other in one endpoint is checked by the traces, which mix them.
+- **The erasure code.** Any `k` distinct shards of a frame rebuild it. The tests check
+  that; Reed-Solomon itself is not modeled.
+- **Honest video.** The host's frames look like frames, and each refers only to the one
+  numbered just before it. Frame numbers do not wrap: 32 bits last two years at 60 a second.
+- **What the client can see.** A frame lost whole with nothing after it leaves no trace
+  until the next one, so the newest frame means the newest the client has heard of.
+- **Keyframe requests.** `third_request_is_heard` takes a request to be at most half a
+  second on its way, and the host's rule is modeled but not replayed: Host's own tests
+  check it.
+- **The assembler's loss guesses,** which decide when to ask for a repair and never what
+  is released, and the browser's playout, are left out.
 - **Fewer than 2^64 datagrams per channel.** Counters are natural numbers here and
   `UInt64` in Swift.
 
@@ -188,5 +247,9 @@ through the real code.
 | [`FreezeCases`](FreezeCases.lean) | [`LeanFreezeTests`](../Host/Tests/HostSessionTests/LeanFreezeTests.swift) | The session machine in both roles, and the host's lane | 58,000 |
 | [`PathCases`](PathCases.lean) | [`LeanPathTests`](../Host/Tests/HostSessionTests/LeanPathTests.swift) | The path validator | 36,000 |
 | [`RoamCases`](RoamCases.lean) | [`LeanRoamTests`](../Client/Tests/LyteClientCoreTests/LeanRoamTests.swift) | The roaming policy | 40,000 |
+| [`GeometryCases`](GeometryCases.lean) | [`LeanGeometryTests`](../Wire/Tests/LyteWireTests/Fec/LeanGeometryTests.swift) | The shard split and its field | 21,000 |
+| [`AssemblyCases`](AssemblyCases.lean) | [`LeanAssemblyTests`](../Wire/Tests/LyteWireTests/Video/LeanAssemblyTests.swift) | The frame assembler | 25,000 |
+| [`RepairCases`](RepairCases.lean) | [`LeanRepairTests`](../Client/Tests/LyteClientSessionTests/LeanRepairTests.swift) | The repair policy and the keyframe requester | 40,000 |
+| [`KeyframeCases`](KeyframeCases.lean) | [`LeanKeyframeTests`](../Client/Tests/LyteTransportTests/LeanKeyframeTests.swift) | The session core and the renderer handoff; no queued frame reaches its deadline, and messages arrive one at a time | 35,000 |
 
 That is strong evidence, not proof: they cover the runs they make.

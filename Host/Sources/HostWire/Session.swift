@@ -231,10 +231,10 @@ public enum SessionEvent: Equatable, Sendable {
     /// A client NACK passed the retransmit gate — `shards` repair
     /// datagrams are enqueued (videoTail class; seqs at release).
     case repairEnqueued(frame: FrameNumber, shards: Int)
-    /// A client NACK was refused. `.budgetExceeded`/`.unavailable` send an
-    /// explicit refusal (the client's recovery episode owns the IDR
-    /// alternative); `.olderThanIdr` refuses silently (a newer IDR already
-    /// heals); `.alreadyRepaired` is the one-attempt rule.
+    /// A client NACK was refused. `.budgetExceeded`, `.unavailable`, and
+    /// `.olderThanIdr` (superseded) send an explicit refusal, and the
+    /// client's recovery episode owns the IDR alternative;
+    /// `.alreadyRepaired` is the one-attempt rule.
     case nackJudgedStale(frame: FrameNumber, reason: NackStaleReason)
     /// The estimator stepped the FEC regime; the channel's packetizing
     /// seam is already switched.
@@ -442,8 +442,8 @@ public struct SessionCounters: Equatable, Sendable {
     /// retransmit timer) answered with the same message 2 while the
     /// initiator had not yet proved key possession.
     public var handshakeMessage2Resends = 0
-    /// Video frames the lifecycle machine refused to put on the wire
-    /// (FROZEN's freezeDatagramSends, or a closed session).
+    /// Video frames kept off the wire: FROZEN's freezeDatagramSends, a
+    /// closed session, or an inter frame whose reference was dropped.
     public var videoFramesSuppressed = 0
     /// Encoded frames too large for one FEC group (the GF(2⁸) 255-shard
     /// block), dropped with the keyframe latch armed instead of thrown.
@@ -583,6 +583,9 @@ public final class Session {
 
     private var beaconClock: SessionBeaconClock
     private var freshKeyframes = SessionFreshKeyframeBook()
+    /// An encoded frame was dropped without a frame number, so the client
+    /// sees no gap: inter frames are refused until a keyframe leaves.
+    private var isReferenceLost = false
     public private(set) var freshKeyframeDemandCounts =
         FreshKeyframeDemandCounts()
     private var repairBudget = SessionRepairBudgetBook()
@@ -1074,6 +1077,7 @@ public final class Session {
         // goes quiet. Suppressed frames are counted, never thrown.
         if lifecycleLane.videoSendsSuppressed {
             counters.videoFramesSuppressed += 1
+            isReferenceLost = true
             return nil
         }
         // A frame beyond one FEC group (the 255-shard GF(2⁸) block; the
@@ -1088,6 +1092,7 @@ public final class Session {
         guard encodedByteCount <= ceiling else {
             counters.videoFramesUnprotectable += 1
             freshKeyframes.arm(.unprotectableDrop)
+            isReferenceLost = true
             return nil
         }
         return SessionVideoFramePreparationContext(
@@ -1126,6 +1131,14 @@ public final class Session {
     ) throws -> Int {
         if lifecycleLane.videoSendsSuppressed {
             counters.videoFramesSuppressed += 1
+            isReferenceLost = true
+            return 0
+        }
+        // Encoded before the encoder heard of the drop: its reference
+        // never left. Re-arming coalesces with the demand still owed.
+        if isReferenceLost, !prepared.isKeyframe {
+            counters.videoFramesSuppressed += 1
+            freshKeyframes.arm(.machineRecovery)
             return 0
         }
         guard context.frameNumber == nextVideoFrameNumber else {
@@ -1142,6 +1155,7 @@ public final class Session {
         // IDR's group size — "received everything through this group"
         // is the evidence that something plausibly decoded.
         if prepared.isKeyframe {
+            isReferenceLost = false
             repairBudget.noteOpeningIdr(shardCount: shards)
             lastKeyframeOfferedAtNS = now
         }

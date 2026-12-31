@@ -10,3 +10,7 @@ import Lyte.Shot
 import Lyte.OneShot
 import Lyte.Negotiation
 import Lyte.Setup
+import Lyte.Geometry
+import Lyte.Assembly
+import Lyte.Repair
+import Lyte.Keyframe

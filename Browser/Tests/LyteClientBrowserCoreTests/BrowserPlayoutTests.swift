@@ -149,6 +149,62 @@ final class BrowserPlayoutTests: XCTestCase {
         XCTAssertEqual(presented, holdingIdrEarly ? [true, true, false] : [true, false])
     }
 
+    /// An opening keyframe lost whole leaves no numbering gap: an inter
+    /// frame that arrives first is never handed out, and it asks.
+    func testALostOpeningKeyframeIsAskedForAndNothingDecodesBeforeIt() throws {
+        let corpus = try Self.corpus()
+        var playout = BrowserVideoPlayout()
+        var packetizer = VideoPacketizer()
+        for (number, idr) in [(1, false), (2, true)] {
+            for shard in try packetizer.packetize(
+                frame: corpus[idr ? 0 : 1],
+                frameNumber: FrameNumber(rawValue: UInt32(number)),
+                captureTimestamp: HostTimestamp(
+                    microseconds: 1_000_000 + UInt64(number) * Self.beatMicros),
+                isIDR: idr, regime: .clean) {
+                _ = playout.ingestShard(
+                    envelope: shard.envelope, payload: shard.payload[...],
+                    arrivalMicroseconds: 1_000_000
+                        + UInt64(number) * Self.beatMicros)
+            }
+            if !idr {
+                XCTAssertNil(playout.takeAnnexB(frameNumber: 1))
+                XCTAssertEqual(
+                    playout.idrRequestDue(nowMicros: 1_100_000)?
+                        .frame.rawValue, 1)
+            }
+        }
+        XCTAssertNotNil(playout.takeAnnexB(frameNumber: 2))
+        XCTAssertNil(playout.idrRequestDue(nowMicros: 1 << 40))
+    }
+
+    /// A keyframe behind a lost frame waits for it, and on a still screen
+    /// nothing follows. When the tick gives up on the lost frame the
+    /// keyframe is too late to be shown, so it must not pass for the
+    /// answer: the same tick asks for another.
+    func testAKeyframeHeldTooLongIsAskedForAgain() throws {
+        let host = BrowserHostPeer()
+        let (client, _) = try host.readyClient()
+        let corpus = try Self.corpus()
+        XCTAssertEqual(
+            try host.sendFrame(corpus[0], keyframe: true, to: client).count, 1)
+        try host.session.ingestVideoFrame(
+            corpus[1], captureTimestampMicroseconds: host.hostMicros,
+            isKeyframe: false, now: host.hostMicros * 1_000)
+        for _ in 0..<50 {
+            host.advance(microseconds: 1_000)
+            _ = host.drain()
+        }
+        XCTAssertEqual(
+            try host.sendFrame(corpus[0], keyframe: true, to: client).count, 0)
+
+        XCTAssertEqual(client.counters.idrRequestsSent, 0)
+        host.advance(microseconds: 1_000_000)
+        let step = client.tick(nowMicros: host.nowMicros)
+        XCTAssertEqual(step.scheduled, [])
+        XCTAssertEqual(client.counters.idrRequestsSent, 1)
+    }
+
     /// A catch-up burst flushes presentation while nothing is queued: the
     /// flush still owes the stream an IDR, or every later frame is refused.
     func testFlushWithNothingQueuedStillRequestsIdr() throws {
