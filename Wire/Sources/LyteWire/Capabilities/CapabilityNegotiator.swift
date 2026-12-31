@@ -43,7 +43,7 @@ public enum CapabilityNegotiationError: Error, Hashable, Sendable {
     case noCommonVideoCodec
     /// The intersection has no chroma mode.
     case noCommonChromaMode
-    /// A declaration arrived after the exchange already settled.
+    /// A declaration arrived after an earlier one was judged.
     case duplicateDeclaration
     /// A capability message arrived before the exchange settled.
     case notEstablished
@@ -66,6 +66,8 @@ public struct CapabilityNegotiator: Sendable {
         UInt32(WireBudget.maxDatagramByteCount)
 
     private var declarationSent = false
+    /// A peer declaration has been judged, whether or not it settled.
+    private var declarationJudged = false
 
     public init(role: CapabilityRole, local: Capabilities) {
         self.role = role
@@ -82,14 +84,15 @@ public struct CapabilityNegotiator: Sendable {
     }
 
     /// The peer's declaration: computes and settles the agreed set.
-    /// Throws when the result cannot carry a session or when a
-    /// declaration already settled.
+    /// Throws when the result cannot carry a session or when an earlier
+    /// declaration was already judged: a failed exchange stays failed.
     public mutating func receive(
         _ declaration: CapabilityDeclaration
     ) throws -> CapabilityEvent {
-        guard agreed == nil else {
+        guard !declarationJudged else {
             throw CapabilityNegotiationError.duplicateDeclaration
         }
+        declarationJudged = true
         let intersection = local.intersecting(declaration.capabilities)
         guard !intersection.videoCodecs.isEmpty else {
             throw CapabilityNegotiationError.noCommonVideoCodec
