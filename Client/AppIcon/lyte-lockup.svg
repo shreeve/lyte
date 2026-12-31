@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="295" viewBox="0 0 3200 1180" fill="none">
+<title>Lyte</title>
+<defs>
+<linearGradient id="wall" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="618">
+<stop offset="0" stop-color="#2076FF"/>
+<stop offset="1" stop-color="#1250E0"/>
+</linearGradient>
+<linearGradient id="floor" gradientUnits="userSpaceOnUse" x1="512" y1="618" x2="512" y2="924">
+<stop offset="0" stop-color="#0B33AC"/>
+<stop offset="1" stop-color="#08227F"/>
+</linearGradient>
+<radialGradient id="cast" gradientUnits="userSpaceOnUse" cx="404" cy="598" r="590">
+<stop offset="0" stop-color="#FFFFFF"/>
+<stop offset="0.22" stop-color="#D9F3FF"/>
+<stop offset="0.6" stop-color="#93D6FF"/>
+<stop offset="1" stop-color="#3D9FFF"/>
+</radialGradient>
+<clipPath id="c">
+<path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z"/>
+</clipPath>
+</defs>
+<g transform="scale(1.43204) translate(-100 -100)">
+<path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z" fill="url(#wall)"/>
+<g clip-path="url(#c)">
+<path d="M96 618 H326 L634.95 944 H96 Z" fill="url(#floor)"/>
+<path d="M928 618 H482 L1161.7 944 H928 Z" fill="url(#floor)"/>
+<path d="M322 616 H486 V618 L1165.7 944 H630.95 L322 618 Z" fill="url(#cast)"/>
+</g>
+<path d="M322 200 L486 200 L486 618 L322 618 Z" fill="#fff"/>
+</g>
+<path transform="translate(1430 240)" d="M0 0 L112 0 L112 603 L392 603 L392 700 L0 700 Z M378 200 L497.84 200 L620 517.99 L742.16 200 L862 200 L594.62 896 L474.78 896 L560.08 673.97 Z M976 60 H1088 V200 H1210 V297 H1088 V504 C1088 558.68 1127.4 603 1176 603 H1210 V700 H1176 C1065.54 700 976 612.25 976 504 V297 H892 V200 H976 Z M1766.45 492.68 A262 260 0 1 0 1711.61 613.62 L1626.31 552.58 A152.24 163 0 0 1 1361.07 492.68 Z M1654.93 407.32 H1361.07 A152.24 163 0 0 1 1654.93 407.32 Z" fill="#0B1533" fill-rule="evenodd"/>
+</svg>

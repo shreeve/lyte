@@ -7,9 +7,9 @@
 :root {
   color-scheme: light;
 
-  --brand-indigo: #0a3fb8;
-  --brand-blue:   #0068ea;
-  --brand-cyan:   #27c2fa;
+  --brand-indigo: #0b33ac;
+  --brand-blue:   #1a62f0;
+  --brand-cyan:   #59b8ff;
 
   --color-accent:        var(--brand-blue);
   --color-accent-hover:  oklch(from var(--color-accent) calc(l - 0.06) c h);
