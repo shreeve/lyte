@@ -252,10 +252,9 @@ final class ConnectionLifecycleTests: XCTestCase {
     }
 
     func testDialFailureClassification() {
-        XCTAssertEqual(
-            DialFailure(HandshakeExhausted(
-                host: "10.0.0.1", port: 41_151, counters: .init())),
-            .unanswered)
+        let silent = HandshakeExhausted(
+            host: "10.0.0.1", port: 41_151, counters: .init())
+        XCTAssertEqual(DialFailure(silent), .unanswered(silent))
         XCTAssertEqual(
             DialFailure(TransportCryptoError.handshakeFailed(
                 "Noise handshake already in progress")),
@@ -460,8 +459,9 @@ final class ConnectionLifecycleTests: XCTestCase {
         await connect.value
     }
 
-    /// The hunt has a budget: silence past it ends the window with the
-    /// last dial's error, and no stream was ever begun or ended.
+    /// The hunt has a budget: silence past it ends the window with what
+    /// the last dial met, in plain words with the counters kept as
+    /// detail, and no stream was ever begun or ended.
     func testFirstConnectBudgetEndsTheWindowWithTheLastDialError() async throws {
         let harness = LifecycleHarness()
         harness.startPlan = [
@@ -482,8 +482,10 @@ final class ConnectionLifecycleTests: XCTestCase {
         await connect.value
         try await harness.waitUntil { harness.failureMessage(model) != nil }
 
-        XCTAssertEqual(harness.failureMessage(model),
-                       "Lyte-UDP connect: \(last)")
+        guard case .failed(.unanswered(let message, let detail)) = model.phase
+        else { return XCTFail("an expired hunt read as: \(model.phase)") }
+        XCTAssertEqual(message, last.message(hostName: "pup"))
+        XCTAssertEqual(detail, String(describing: last))
         try await harness.settle()
         XCTAssertEqual(harness.started.count, 2,
                        "an expired hunt dialed again")

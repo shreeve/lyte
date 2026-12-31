@@ -314,6 +314,8 @@ struct ConnectView: View {
                 .foregroundStyle(.orange)
             Text(failureTitle(failure))
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: 520)
+                .help(failure.diagnosticDescription)
             if case .localNetwork(let problem, _) = failure {
                 Text(localNetworkRecovery(problem))
                     .multilineTextAlignment(.center)
@@ -334,7 +336,7 @@ struct ConnectView: View {
 
     private func failureTitle(_ failure: ConnectionModel.Failure) -> String {
         switch failure {
-        case .ordinary(let message):
+        case .ordinary(let message), .unanswered(let message, _):
             return message
         case .localNetwork:
             return "Lyte couldn’t reach this host on the local network."

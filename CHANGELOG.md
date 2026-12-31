@@ -4,6 +4,15 @@ User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
 Sparkle shows in the update window (docs/RELEASING.md).
 
+## Unreleased
+
+- **Clearer pairing and connection errors.** When a host doesn't answer,
+  Lyte says which one and what to check instead of listing packet counts.
+  Point at the message to see the counts.
+
+- **The whole PIN is visible.** The pairing sheet no longer cuts off the
+  bottom of the digits.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a
