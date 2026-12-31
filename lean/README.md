@@ -1,16 +1,20 @@
-# The transport's counters, proved in Lean
+# The transport's counters and reliable delivery, proved in Lean
 
-A Lean 4 model of the replay window, counter reconstruction, and nonces in
+Lean 4 models of the replay window, counter reconstruction, and nonces in
 [`NoiseTransport.swift`](../Wire/Sources/LyteWire/Crypto/Noise/NoiseTransport.swift),
-with proofs about them and a check that the Swift agrees. Nothing here ships, and
+and of the ordered stream in
+[`ArqEndpoint.swift`](../Wire/Sources/LyteWire/Arq/ArqEndpoint.swift), with proofs
+about them and a check that the Swift agrees. Nothing here ships, and
 building Lyte does not need Lean.
 
 ```sh
 brew install elan-init     # once; elan fetches the version in lean-toolchain
-Scripts/CI/test-lean.sh    # proofs, then Swift against the model
+Scripts/CI/test-lean.sh    # proofs, then Swift against the models
 ```
 
 ## What is proved
+
+### Counters
 
 | Theorem | Says |
 |---|---|
@@ -23,21 +27,44 @@ Scripts/CI/test-lean.sh    # proofs, then Swift against the model
 | [`send_iff`](Lyte/Send.lean) | `seal` works exactly when `seq` is 1 to 32,767 ahead of the last one |
 | [`no_nonce_reuse`](Lyte/Send.lean) | Whatever callers ask for, on any mix of channels, no nonce repeats under one key |
 
-They rest on Lean's three standard axioms only; the script fails otherwise.
+### Reliable delivery
+
+These hold however the network loses, repeats, and reorders datagrams, and whenever
+either end chooses to send, so for every timer and resend rule.
+
+| Theorem | Says |
+|---|---|
+| [`in_order_once`](Lyte/Reliable.lean) | What has been delivered is exactly the first messages sent, each once and in order |
+| [`drained_means_delivered`](Lyte/Reliable.lean) | Once the sender has nothing unacknowledged, every message it sent has been delivered |
+| [`round_trip_progress`](Lyte/Reliable.lean) | From any state with something unacknowledged, one round trip that gets through acknowledges the oldest segment |
+| [`never_beyond_window`](Lyte/Reliable.lean) | An honest sender never overruns the receiver |
+| [`ack_never_refused`](Lyte/Reliable.lean) | An honest ACK is never taken for a forgery |
+| [`accepted_in_reach`](Lyte/Reliable.lean) | The replay window refuses datagrams 64 or more behind the newest, which keeps the stream's 16-bit numbers unambiguous |
+
+All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
 
 - **The cryptography.** A sealed datagram opens under the one counter it was sealed
   at, and a forgery under none. Noise, ChaCha20-Poly1305, and CPace are not modeled.
 - **No rekeying.** Wire v1 never rekeys, so the previous-epoch key is left out.
+- **Honest ends, for delivery.** Every accepted datagram comes from the peer, by
+  `accepted_is_authentic`, and the peer runs this code. A message over the size
+  limit, which `send` refuses, is not modeled.
+- **Only the ordered stream.** One-shot groups are not modeled. Neither is time: that
+  a timer always fires soon enough is tested, not proved.
 - **Fewer than 2^64 datagrams per channel.** Counters are natural numbers here and
   `UInt64` in Swift.
 
 ## Does the Swift agree?
 
-The proofs are about the model. [`TransportCases.lean`](TransportCases.lean) runs
+The proofs are about the models. [`TransportCases.lean`](TransportCases.lean) runs
 the same definitions over recoveries across chosen gaps and 300 random runs of loss,
 reordering, repeats, forgeries, and oversized jumps, and writes down every result.
 [`LeanTransportTests`](../Wire/Tests/LyteWireTests/Crypto/Noise/LeanTransportTests.swift)
 replays them, about 68,000 steps, through a real pair of transports with real
-encryption. That is strong evidence, not proof: it covers the runs it makes.
+encryption. [`ArqCases.lean`](ArqCases.lean) does the same for the ordered stream,
+through the 16-bit wrap and with segments and ACKs no honest end would send, and
+[`LeanArqTests`](../Wire/Tests/LyteWireTests/Arq/LeanArqTests.swift) replays its
+175,000 steps through a real pair of endpoints. That is strong evidence, not proof:
+they cover the runs they make.
