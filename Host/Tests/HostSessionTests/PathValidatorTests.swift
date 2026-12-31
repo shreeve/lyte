@@ -32,6 +32,41 @@ final class PathValidatorTests: XCTestCase {
     /// 24 B envelope + 11 B TLV block + 1112 B shard.
     private static let fullDatagramBytes = 1_147
 
+    // MARK: A lost challenge
+
+    /// A lost challenge is sent again, with the same token, well before the
+    /// probe times out, and never past the anti-amplification budget.
+    func testALostChallengeIsSentAgainWithinTheBudget() throws {
+        let connId = makeConnectionId()
+        var validator = PathValidator(
+            connectionId: connId, initialPath: Self.tupleA, now: 0,
+            rng: SplitMix64(seed: 0x77))
+        let events = validator.datagramReceived(
+            from: Self.tupleB, connectionId: connId, byteCount: 100, now: 0)
+        guard case .sendChallenge(_, let challenge)? = events.first else {
+            return XCTFail("a new tuple is challenged at once")
+        }
+        // 3 × 100 bytes pay for four challenges of 61.
+        var sent = 1
+        var firstResend: UInt64?
+        while let deadline = validator.nextDeadline, deadline < 1_000_000_000 {
+            for event in validator.advance(now: deadline) {
+                XCTAssertEqual(
+                    event, .sendChallenge(on: Self.tupleB, challenge: challenge))
+                sent += 1
+                firstResend = firstResend ?? deadline
+            }
+            if sent > 10 { break }
+        }
+        XCTAssertEqual(sent, 4)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(firstResend), 250_000_000)
+        XCTAssertEqual(
+            validator.pathResponseReceived(
+                from: Self.tupleB, response: PathResponse(echoing: challenge),
+                now: 900_000_000).last,
+            .freshKeyframeNeeded)
+    }
+
     // MARK: The spoof case
 
     func testSpoofedConnIdNeverPromotes() throws {

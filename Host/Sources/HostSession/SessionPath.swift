@@ -10,8 +10,9 @@
 // The state machine, per candidate 4-tuple relative to one session:
 //
 //   unknown ──authenticated datagram bearing the conn-id──▶ PROBING
-//       (challenge with a fresh random token sent on the new tuple,
-//        subject to the anti-amplification budget)
+//       (challenge with a fresh random token sent on the new tuple, and
+//        again every `challengeRetryNS` until answered, subject to the
+//        anti-amplification budget)
 //   PROBING ──PathResponse from that tuple, token matches──▶ PRIMARY
 //       (old primary demoted to FALLBACK; freshKeyframeNeeded fires
 //        exactly once; media output switches tuples)
@@ -96,6 +97,9 @@ public struct PathValidatorConfig: Sendable {
     /// How long a challenge may sit unanswered before the probe slot
     /// frees; a genuine roam re-probes on its next datagram.
     public var validationTimeoutNS: UInt64
+    /// How long after an unanswered challenge the same one is sent again:
+    /// a lost challenge or answer costs this, not the whole timeout.
+    public var challengeRetryNS: UInt64
     /// How long the demoted primary stays known after a promotion — the
     /// escape hatch if the new path dies immediately: an authenticated
     /// datagram from it inside this window, newer than the primary's
@@ -110,11 +114,13 @@ public struct PathValidatorConfig: Sendable {
 
     public init(
         validationTimeoutNS: UInt64 = 1_000_000_000,
+        challengeRetryNS: UInt64 = 200_000_000,
         fallbackRetentionNS: UInt64 = 3_000_000_000,
         amplificationFactor: Int = 3,
         challengeDatagramByteCount: Int = 61
     ) {
         self.validationTimeoutNS = validationTimeoutNS
+        self.challengeRetryNS = challengeRetryNS
         self.fallbackRetentionNS = fallbackRetentionNS
         self.amplificationFactor = amplificationFactor
         self.challengeDatagramByteCount = challengeDatagramByteCount
@@ -151,6 +157,8 @@ public struct PathValidator {
         let deadline: UInt64
         var bytesReceived: Int
         var bytesSent: Int
+        /// When the challenge may leave: at once, then a retry apart.
+        var nextChallengeAt: UInt64
         var order = SendOrder()
     }
 
@@ -217,13 +225,12 @@ public struct PathValidator {
 
         if var active = probe {
             // One probe slot. Same tuple: the bytes raise the budget but
-            // the outstanding token stands. The one resend: the budget
-            // withheld the challenge earlier and now affords it.
+            // the outstanding token stands. A challenge the budget withheld,
+            // or one due again, leaves as soon as the budget affords it.
             if active.tuple == tuple {
                 active.order.note(position)
                 active.bytesReceived += byteCount
-                if active.bytesSent == 0,
-                   let challenge = challengeWithinBudget(of: &active) {
+                if let challenge = dueChallenge(of: &active, now: now) {
                     events.append(.sendChallenge(
                         on: tuple, challenge: challenge
                     ))
@@ -238,25 +245,32 @@ public struct PathValidator {
             token: rng.next() as UInt64,
             deadline: now + config.validationTimeoutNS,
             bytesReceived: byteCount,
-            bytesSent: 0
+            bytesSent: 0,
+            nextChallengeAt: now
         )
         fresh.order.note(position)
-        if let challenge = challengeWithinBudget(of: &fresh) {
+        if let challenge = dueChallenge(of: &fresh, now: now) {
             events.append(.sendChallenge(on: tuple, challenge: challenge))
         }
         probe = fresh
         return events
     }
 
-    /// The reflection guard applies to our own challenge too: emit it
-    /// only when the budget covers it, accounting the bytes on success.
-    private mutating func challengeWithinBudget(
-        of probe: inout Probe
+    /// The reflection guard applies to our own challenge too.
+    private func canAffordChallenge(_ probe: Probe) -> Bool {
+        probe.bytesSent + config.challengeDatagramByteCount
+            <= probe.bytesReceived * config.amplificationFactor
+    }
+
+    /// The probe's challenge when it is due and the budget covers it,
+    /// accounting the bytes.
+    private func dueChallenge(
+        of probe: inout Probe, now: UInt64
     ) -> PathChallenge? {
-        let budget = probe.bytesReceived * config.amplificationFactor
-        guard probe.bytesSent + config.challengeDatagramByteCount <= budget
+        guard now >= probe.nextChallengeAt, canAffordChallenge(probe)
         else { return nil }
         probe.bytesSent += config.challengeDatagramByteCount
+        probe.nextChallengeAt = now + config.challengeRetryNS
         return PathChallenge(token: probe.token)
     }
 
@@ -306,16 +320,26 @@ public struct PathValidator {
     }
 
     /// Clock advance with no datagram — the caller's timer wake. Emits
-    /// any expiries that fell due.
+    /// any expiries and any challenge that fell due.
     public mutating func advance(now: UInt64) -> [PathValidatorEvent] {
-        expire(now: now)
+        var events = expire(now: now)
+        if var active = probe,
+           let challenge = dueChallenge(of: &active, now: now) {
+            events.append(.sendChallenge(
+                on: active.tuple, challenge: challenge))
+            probe = active
+        }
+        return events
     }
 
     /// The next instant `advance` could have work; nil when no timer is
     /// armed. The caller's loop sleeps until this (Pacer semantics).
     public var nextDeadline: UInt64? {
         var deadline: UInt64?
-        if let probe { deadline = probe.deadline }
+        if let probe {
+            deadline = canAffordChallenge(probe)
+                ? min(probe.deadline, probe.nextChallengeAt) : probe.deadline
+        }
         if fallback != nil {
             deadline = min(deadline ?? fallbackDeadline, fallbackDeadline)
         }

@@ -95,6 +95,9 @@ public struct BrowserVideoPlayout {
 
     /// The IDR-request episode, the native requester's policy.
     private var recovery = ClientIdrRecovery()
+    /// A keyframe has been assembled. A lost opening keyframe leaves no
+    /// numbering gap: an inter frame before the first is its only sign.
+    private var hasKeyframe = false
 
     public init() {}
 
@@ -155,6 +158,9 @@ public struct BrowserVideoPlayout {
     public mutating func evictStale(nowMicros: UInt64) -> [String] {
         var swept = Ingested()
         let now = ClientTimestamp(microseconds: nowMicros)
+        // A frame this releases waited out the whole horizon behind a lost
+        // one: too late to show, so it is dropped, and the episode the
+        // skip before it opened asks for a fresh keyframe.
         for event in assembler.evictStale(now: now) {
             repair(event, rttMicroseconds: nil, now: now, into: &swept)
             if case .framesSkipped(let from, let through, let reason) = event {
@@ -370,6 +376,11 @@ public struct BrowserVideoPlayout {
             arrivalMicroseconds: arrival,
             sourceCaptureMicroseconds: capture
         )
+        if unit.isIDR {
+            hasKeyframe = true
+        } else if !hasKeyframe {
+            demandRecovery(frame: unit.frameNumber.rawValue)
+        }
         // An open episode admits only random-access frames: nothing queued
         // behind the damage may reach the decoder or race the IRAP.
         let admitted = recovery.admits(isRandomAccess: unit.isIDR)

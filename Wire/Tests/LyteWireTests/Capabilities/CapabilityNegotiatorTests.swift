@@ -124,6 +124,21 @@ final class CapabilityNegotiatorTests: XCTestCase {
         }
     }
 
+    /// An exchange that failed stays failed: the session is already ending,
+    /// so a later declaration must not settle it.
+    func testADeclarationAfterAFailedExchangeIsRefused() {
+        var host = CapabilityNegotiator(role: .host, local: Self.hostSet)
+        var alien = Self.clientSet
+        alien.videoCodecs = [77]
+        assertThrows(CapabilityNegotiationError.noCommonVideoCodec) {
+            try host.receive(CapabilityDeclaration(capabilities: alien))
+        }
+        assertThrows(CapabilityNegotiationError.duplicateDeclaration) {
+            try host.receive(CapabilityDeclaration(capabilities: Self.clientSet))
+        }
+        XCTAssertNil(host.agreed)
+    }
+
     // MARK: - Renegotiation, both verdicts
 
     private static func raise(to value: UInt64) -> CapabilityUpdate {

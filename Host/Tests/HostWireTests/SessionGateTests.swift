@@ -383,7 +383,11 @@ final class SessionGateTests: XCTestCase {
         // silence grace by design (this harness has no chan-3 stream),
         // so a later wake may carry a lifecycle event alongside the
         // beacon. The ACTIVE 350 ms bar must not cut the recovery IDR.
-        XCTAssertEqual(beaconEvents.first, .beaconSent(beaconSeq: 1))
+        // The silent client was probed meanwhile, so the seq has moved on.
+        guard case .beaconSent(let beaconSeq)? = beaconEvents.first else {
+            return XCTFail("the 1 Hz beacon is due, got \(beaconEvents)")
+        }
+        XCTAssertGreaterThan(beaconSeq, 1)
         session.pump(now: 1_000_000_000)
         // The unacknowledged declaration may PTO-retransmit alongside
         // the beacon (this harness client has no ARQ endpoint to ack
@@ -400,7 +404,7 @@ final class SessionGateTests: XCTestCase {
             return XCTFail("no beacon left on the 1 s advance")
         }
         let beacon1 = try ClockBeacon.decode(beacon1Plain)
-        XCTAssertEqual(beacon1.beaconSeq, 1)
+        XCTAssertEqual(beacon1.beaconSeq, beaconSeq)
         XCTAssertEqual(beacon1.hostSend.microseconds, t1Beacon1)
         XCTAssertEqual(
             beacon1.lastEcho,
@@ -415,7 +419,7 @@ final class SessionGateTests: XCTestCase {
         // ── Migration hook: a conn-id datagram from a new tuple draws a
         // sealed challenge on that exact tuple ──
         let roamEcho = BeaconEcho(
-            beaconSeq: 1,
+            beaconSeq: beaconSeq,
             hostSend: HostTimestamp(microseconds: t1Beacon1),
             clientReceive: ClientTimestamp(microseconds: t3 + 900_000),
             clientSend: ClientTimestamp(microseconds: t3 + 900_400)

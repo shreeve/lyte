@@ -47,8 +47,11 @@ public struct SessionConfig: Sendable {
     public var rateBitsPerSecond: Int
     public var regime: FecRegime
     public var pacerQuantumNS: UInt64
-    /// Default 1 Hz; a beacon also goes out at establishment.
+    /// Default 1 Hz; a beacon also goes out at establishment, and extra
+    /// ones probe a silent path (`SessionPathProbe`). `beaconsOffNS` sends
+    /// only the first.
     public var beaconIntervalNS: UInt64
+    public static let beaconsOffNS: UInt64 = 1 << 62
     public var path: PathValidatorConfig
     /// Reliable-CTRL knobs. The session injects its connection-id-tagged
     /// CTRL plaintext ceiling at init; the endpoint packs to it.
@@ -228,10 +231,10 @@ public enum SessionEvent: Equatable, Sendable {
     /// A client NACK passed the retransmit gate — `shards` repair
     /// datagrams are enqueued (videoTail class; seqs at release).
     case repairEnqueued(frame: FrameNumber, shards: Int)
-    /// A client NACK was refused. `.budgetExceeded`/`.unavailable` send an
-    /// explicit refusal (the client's recovery episode owns the IDR
-    /// alternative); `.olderThanIdr` refuses silently (a newer IDR already
-    /// heals); `.alreadyRepaired` is the one-attempt rule.
+    /// A client NACK was refused. `.budgetExceeded`, `.unavailable`, and
+    /// `.olderThanIdr` (superseded) send an explicit refusal, and the
+    /// client's recovery episode owns the IDR alternative;
+    /// `.alreadyRepaired` is the one-attempt rule.
     case nackJudgedStale(frame: FrameNumber, reason: NackStaleReason)
     /// The estimator stepped the FEC regime; the channel's packetizing
     /// seam is already switched.
@@ -352,8 +355,9 @@ public enum SessionDropReason: Equatable, Sendable {
     /// media-path evidence (an authenticated arrival) but never fed to the
     /// estimator.
     case malformedFeedback
-    /// A 0x18 routing request without hostAudioRouting agreed — the peer
-    /// used a capability it never negotiated. Dropped loud, never fatal.
+    /// A 0x18 routing request without hostAudioRouting agreed, or for
+    /// `.streamOff` without audioStreamOff — the peer used a capability it
+    /// never negotiated. Dropped loud, never fatal.
     case audioRoutingNotNegotiated
     /// A 0x1A clipboard set without clipboardText agreed. Dropped loud,
     /// never fatal.
@@ -438,8 +442,8 @@ public struct SessionCounters: Equatable, Sendable {
     /// retransmit timer) answered with the same message 2 while the
     /// initiator had not yet proved key possession.
     public var handshakeMessage2Resends = 0
-    /// Video frames the lifecycle machine refused to put on the wire
-    /// (FROZEN's freezeDatagramSends, or a closed session).
+    /// Video frames kept off the wire: FROZEN's freezeDatagramSends, a
+    /// closed session, or an inter frame whose reference was dropped.
     public var videoFramesSuppressed = 0
     /// Encoded frames too large for one FEC group (the GF(2⁸) 255-shard
     /// block), dropped with the keyframe latch armed instead of thrown.
@@ -579,6 +583,9 @@ public final class Session {
 
     private var beaconClock: SessionBeaconClock
     private var freshKeyframes = SessionFreshKeyframeBook()
+    /// An encoded frame was dropped without a frame number, so the client
+    /// sees no gap: inter frames are refused until a keyframe leaves.
+    private var isReferenceLost = false
     public private(set) var freshKeyframeDemandCounts =
         FreshKeyframeDemandCounts()
     private var repairBudget = SessionRepairBudgetBook()
@@ -886,7 +893,7 @@ public final class Session {
         switch envelope.channel {
         case .ctrl:
             // Authenticated CTRL is liveness/FROZEN-exit evidence, but not
-            // the 350 ms detector's (1 Hz beacons cannot drive it).
+            // the 350 ms detector's; `accept(echo:)` feeds that one.
             events += runLifecycle(
                 .ctrlEvidence, now: now, hostMicroseconds: hostMicroseconds
             )
@@ -1070,6 +1077,7 @@ public final class Session {
         // goes quiet. Suppressed frames are counted, never thrown.
         if lifecycleLane.videoSendsSuppressed {
             counters.videoFramesSuppressed += 1
+            isReferenceLost = true
             return nil
         }
         // A frame beyond one FEC group (the 255-shard GF(2⁸) block; the
@@ -1084,6 +1092,7 @@ public final class Session {
         guard encodedByteCount <= ceiling else {
             counters.videoFramesUnprotectable += 1
             freshKeyframes.arm(.unprotectableDrop)
+            isReferenceLost = true
             return nil
         }
         return SessionVideoFramePreparationContext(
@@ -1122,6 +1131,14 @@ public final class Session {
     ) throws -> Int {
         if lifecycleLane.videoSendsSuppressed {
             counters.videoFramesSuppressed += 1
+            isReferenceLost = true
+            return 0
+        }
+        // Encoded before the encoder heard of the drop: its reference
+        // never left. Re-arming coalesces with the demand still owed.
+        if isReferenceLost, !prepared.isKeyframe {
+            counters.videoFramesSuppressed += 1
+            freshKeyframes.arm(.machineRecovery)
             return 0
         }
         guard context.frameNumber == nextVideoFrameNumber else {
@@ -1138,6 +1155,7 @@ public final class Session {
         // IDR's group size — "received everything through this group"
         // is the evidence that something plausibly decoded.
         if prepared.isKeyframe {
+            isReferenceLost = false
             repairBudget.noteOpeningIdr(shardCount: shards)
             lastKeyframeOfferedAtNS = now
         }
@@ -1154,11 +1172,10 @@ public final class Session {
     /// packet), each sealed with the header bytes as AAD and enqueued at
     /// PacerClass.audio, above every video class.
     ///
-    /// Audio flows in ACTIVE, IDLE, FROZEN and RECOVERY: it is the path
-    /// probe while video is frozen, its 5 ms cadence lets the client's
-    /// blackout detector run at 350 ms, and it is the always-on
-    /// queue-delay sensor. Only `closed` suppresses (counted, never
-    /// thrown). Throws what the framer/seal path throws.
+    /// Audio flows in ACTIVE, IDLE, FROZEN and RECOVERY: its 5 ms cadence
+    /// lets the client's blackout detector run at 350 ms, and while it
+    /// plays it is the queue-delay sensor. Only `closed` suppresses
+    /// (counted, never thrown). Throws what the framer/seal path throws.
     @discardableResult
     public func ingestAudioPacket(
         _ packet: [UInt8],
@@ -1723,7 +1740,10 @@ public final class Session {
             }
             // A request without hostAudioRouting agreed by both ends uses
             // a capability never negotiated: dropped loud, never fatal.
-            guard agrees(\.hostAudioRouting) else {
+            // Mode 0x04 needs key 14 too.
+            guard agrees(\.hostAudioRouting),
+                  request.mode != .streamOff || agrees(\.audioStreamOff)
+            else {
                 return drop(.audioRoutingNotNegotiated)
             }
             counters.audioRoutingRequestsReceived += 1
@@ -2262,6 +2282,10 @@ public final class Session {
         return events
     }
 
+    private var probesSilentPath: Bool {
+        config.beaconIntervalNS < SessionConfig.beaconsOffNS
+    }
+
     /// When the current silence earns `.inputSilenceElapsed`; nil once it
     /// has, or before any arrival.
     private var inputSilenceDeadline: UInt64? {
@@ -2283,6 +2307,13 @@ public final class Session {
         ) {
             events += emitBeacon(
                 beacon, now: now, hostMicroseconds: hostMicroseconds
+            )
+            lifecycleLane.noteBeacon(at: now)
+        }
+        if probesSilentPath, lifecycleLane.takeDueProbe(now: now) {
+            events += emitBeacon(
+                beaconClock.makeProbeBeacon(hostMicroseconds: hostMicroseconds),
+                now: now, hostMicroseconds: hostMicroseconds
             )
         }
         events += flushInputEchoes(now: now, hostMicroseconds: hostMicroseconds)
@@ -2376,6 +2407,9 @@ public final class Session {
         }
         if isPeerConfirmed {
             fold(beaconClock.nextDeadlineNanoseconds)
+            if probesSilentPath {
+                fold(lifecycleLane.probeDeadlineNanoseconds)
+            }
             fold(inputSilenceDeadline)
             fold(ctrlArqLane.nextDeadlineNanoseconds)
             fold(bulkArqLane?.nextDeadlineNanoseconds)
@@ -2501,7 +2535,8 @@ public final class Session {
             guard let echo = try? BeaconEcho.decode(payload) else {
                 return drop(.malformedCtrl)
             }
-            return accept(echo: echo, hostMicroseconds: hostMicroseconds)
+            return accept(
+                echo: echo, now: now, hostMicroseconds: hostMicroseconds)
         case CtrlMessageType.pathResponse:
             guard let response = try? PathResponse.decode(payload) else {
                 return drop(.malformedCtrl)
@@ -2537,7 +2572,7 @@ public final class Session {
     }
 
     private func accept(
-        echo: BeaconEcho, hostMicroseconds: UInt64
+        echo: BeaconEcho, now: UInt64, hostMicroseconds: UInt64
     ) -> [SessionEvent] {
         guard let sample = beaconClock.accept(
             echo: echo, hostMicroseconds: hostMicroseconds
@@ -2552,7 +2587,10 @@ public final class Session {
             beaconSeq: echo.beaconSeq,
             offsetMicroseconds: sample.offsetMicroseconds,
             rttMicroseconds: sample.rttMicroseconds
-        )]
+        )] + runLifecycle(
+            // An echo of our own beacon proves the path both ways.
+            .mediaPathEvidence, now: now, hostMicroseconds: hostMicroseconds
+        )
     }
 
     // MARK: Outbound plumbing

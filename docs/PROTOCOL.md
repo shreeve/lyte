@@ -125,7 +125,8 @@ message is 0x0F (a pairing-only run opens with share A, 0x0B)
   lifetime) and message 1 verbatim. Verified cookies spend from their own
   budget, each source IP (an IPv6 /64) from a small share of it; an
   admission spends both budgets or neither. The cookie itself still binds
-  address and port. A replay of an admitted cookie is dropped.
+  address and port. A replay of any of the last 256 admitted cookies is
+  dropped; an older one still spends from both budgets.
 - Message 1 carries no freshness, so a replayed one authenticates again.
   The host therefore commits to a client only when it proves key
   possession: its first authenticated transport datagram. Until then a
@@ -138,9 +139,12 @@ message is 0x0F (a pairing-only run opens with share A, 0x0B)
   still unconfirmed 12 s after message 2 last left is discarded; each
   verbatim resend restarts that span, which outlasts the client's longest
   retry schedule (5 × 2 s). The listening host also drops
-  any message 1 it already answered earlier in the process, so a captured
-  one replays at most once per host run and cannot hold the host against a
-  real client's next dial.
+  any message 1 among the last 1,024 it answered in the process, so a
+  captured one replays at most once until that many others have been
+  answered, and cannot hold the host against a real client's next dial. A
+  message 1 carries no order either: one delayed from an abandoned dial can
+  replace the answer to a newer dial that is not yet confirmed. The client
+  behind that answer hears nothing more and must dial again.
 - Handshake carriage (0x05, 0x06, 0x13, 0x14) is bare: it is not sealed and
   not ARQ-carried. A bare 0x05/0x06 after the client is confirmed is
   dropped.
@@ -226,7 +230,7 @@ after the handshake unless noted).
 | Type | Message | Direction | Carriage | Vector file |
 |---|---|---|---|---|
 | 0x00 | invalid (never assigned) | — | — | — |
-| 0x01 | ClockBeacon | host → client | bare, 1 Hz | `beacon-v1.json` |
+| 0x01 | ClockBeacon | host → client | bare, 1 Hz, and faster to probe a silent path | `beacon-v1.json` |
 | 0x02 | BeaconEcho | client → host | bare | `beacon-v1.json` |
 | 0x03 | PathChallenge | host → client | bare, on the probed tuple | `session-v1.json` |
 | 0x04 | PathResponse | client → host | bare | `session-v1.json` |
@@ -287,7 +291,10 @@ reserves a whole message (262,144 bytes) of a 1 MiB receive budget: a
 segment that would open a group whose reservation does not fit is refused
 unacknowledged, and an admitted group is never refused. A group given up
 (poisoned or expired) closes at the cumulative point it reached, so late
-retransmits are acknowledged truthfully and never reopen it.
+retransmits are acknowledged truthfully and never reopen it. One-shot ids
+come around after 65,535, so a sender never has two unacknowledged ones
+8,192 or more ids apart (`sendOneShot` throws `queueFull`), and a receiver
+remembers a closed group until the ids half the space later close.
 
 Pinned by `arq-v1.json`.
 
@@ -306,6 +313,8 @@ Pinned by `arq-v1.json`.
 - Path migration: a datagram from a new tuple carrying the connection-id
   TLV draws a PathChallenge (0x03) after it unseals; a matching
   PathResponse (0x04) promotes the tuple, and video restarts from an IDR.
+  An unanswered challenge is sent again every 200 ms for 1 s, never past
+  three times the bytes the tuple has sent.
   The previous primary stays the fallback for 3 s: a datagram from it
   takes the path back only when its authenticated channel seq is newer
   than the newest the new primary delivered on that channel, so a
@@ -315,7 +324,11 @@ Pinned by `lifecycle-v1.json` and `session-v1.json`.
 
 ## Clock and feedback
 
-The host sends a ClockBeacon every second; the client echoes it, and
+The host sends a ClockBeacon every second, and every 50 ms while the path
+is silent: from 100 ms after a media send nothing has answered, and all
+through a freeze (`SessionPathProbe`). Any echo of one proves the path, so a
+lost frame does not freeze a live session and a freeze ends soon after the
+path returns. The client echoes every beacon, and
 `ClientHostClock` (`LyteClientSession`) fits offset and skew from the four
 timestamps; it drops implausible samples and clamps the fitted skew, so a
 frozen or lying host clock cannot derail the fit. The host measures

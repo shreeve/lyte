@@ -113,6 +113,38 @@ final class AudioRoutingGateTests: XCTestCase {
                        [[0x19, 0x01]])
     }
 
+    // MARK: - Mode 0x04 needs key 14 as well
+
+    /// Key 9 alone does not carry `.streamOff`: without key 14 agreed the
+    /// request is refused, and with it the same bytes are honored.
+    func testGateStreamOffNeedsItsOwnKey() throws {
+        for (client, honored) in [
+            (Capabilities.wireDefault.declaringHostAudioRouting(), false),
+            (.wireDefault.declaringHostAudioRouting().declaringAudioStreamOff(), true),
+        ] {
+            let host = HostSessionHarness(
+                config: SessionConfig(
+                    rateBitsPerSecond: Self.rateBPS,
+                    beaconIntervalNS: 1 << 62,
+                    capabilities: .wireDefault.declaringHostAudioRouting()
+                        .declaringAudioStreamOff()),
+                tuple: Self.tupleA,
+                rng: SplitMix64(seed: 0x1814))
+            var peer = try host.connectClient(declaring: client)
+            var t: UInt64 = 1_000
+            try host.settle(&peer, t: &t)
+            try peer.arq.send(
+                message: AudioRoutingRequest(mode: .streamOff).encode(),
+                now: ClientTimestamp(microseconds: t))
+            var events: [SessionEvent] = []
+            try host.settle(&peer, t: &t) { events.append($0) }
+            XCTAssertEqual(
+                events.contains(.audioRoutingRequested(.streamOff)), honored)
+            XCTAssertEqual(
+                events.contains(.dropped(.audioRoutingNotNegotiated)), !honored)
+        }
+    }
+
     // MARK: - The capability gate holds against the unnegotiated
 
     func testGateUnnegotiatedRequestRefusedLoudAndStatusStaysSilent() throws {

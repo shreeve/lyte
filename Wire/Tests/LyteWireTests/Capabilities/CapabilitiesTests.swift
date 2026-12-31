@@ -163,6 +163,24 @@ final class CapabilitiesTests: XCTestCase {
         XCTAssertEqual(b.intersecting(a).unknownEntries, [shared])
     }
 
+    /// Unicode calls "é" and "e" + U+0301 equal, but their bytes differ, so
+    /// an entry spelled both ways is not agreed: each end would keep its own.
+    func testTextSpelledDifferentlyIsNotByteEqual() throws {
+        let composed = CborValue.text("\u{E9}")
+        let decomposed = CborValue.text("e\u{301}")
+        XCTAssertNotEqual(composed, decomposed)
+        XCTAssertEqual(composed, .text("\u{E9}"))
+        XCTAssertEqual(Set([composed, decomposed, composed]).count, 2)
+
+        var mine = Capabilities.wireDefault
+        var theirs = Capabilities.wireDefault
+        mine.unknownEntries = [CborMapEntry(key: .unsigned(200), value: composed)]
+        theirs.unknownEntries = [CborMapEntry(key: .unsigned(200), value: decomposed)]
+        XCTAssertEqual(mine.intersecting(theirs).unknownEntries, [])
+        XCTAssertEqual(try mine.intersecting(theirs).encodeCbor(),
+                       try theirs.intersecting(mine).encodeCbor())
+    }
+
     /// Flag declarations land in canonical key order whatever order the
     /// shells declare them in, so sets built differently but meaning the
     /// same compare equal — and intersection is commutative as a value,

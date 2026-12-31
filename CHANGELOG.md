@@ -26,6 +26,30 @@ Sparkle shows in the update window (docs/RELEASING.md).
   being set, Lyte mistook the correction for a congested network and cut the
   picture's bitrate, from 50 to 16 Mbps in one case.
 
+- **A lost frame doesn't freeze the picture.** On a still, silent screen, losing
+  one frame looked like a dead network: the host stopped the video, waited
+  up to a second to hear from the Mac, and came back at half the bitrate. The
+  host asks the Mac first, and a real freeze ends within a fraction of a
+  second of the network's return.
+
+- **Faster recovery when networks change.** The check of a new network path is
+  repeated if it gets lost, and a host the Mac has already found is dialed
+  at once instead of after another search.
+
+- **No blank window when the first frame is lost.** If the network dropped
+  the whole opening frame, the window stayed blank until something else
+  asked the host for a fresh one. Lyte asks at once. The browser viewer
+  does too.
+
+- **The picture recovers from lost frames in one step.** Frames that
+  arrived close behind a recovery keyframe were thrown away, so the frames
+  after them could show damage or freeze until Lyte asked for a second
+  keyframe.
+
+- **No flash of garbage as a Linux host's freeze ends.** A frame the host was
+  still encoding when the network came back could be sent without the one it
+  builds on.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a

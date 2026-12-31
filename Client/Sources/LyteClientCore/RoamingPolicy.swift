@@ -227,12 +227,13 @@ public struct RoamingPolicy: Sendable {
     }
 
     /// A pending same-address sighting is remembered here until the
-    /// silence threshold admits it.
+    /// silence threshold admits it, or a path change waives the wait.
     private var pendingSameAddressSighting: RoamingSighting?
     private var sameAddressRedialReadyAt: UInt64? {
         guard sessionAlive, pendingSameAddressSighting != nil,
-              let since = silentSince, !sameAddressRedialWaived
+              let since = silentSince
         else { return nil }
+        if sameAddressRedialWaived { return since }
         return since
             &+ UInt64(config.redialSameAddressAfterMicroseconds)
     }

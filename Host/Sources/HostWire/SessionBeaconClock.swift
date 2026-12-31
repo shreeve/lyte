@@ -28,9 +28,9 @@ public struct SessionBeaconClock: Equatable, Sendable {
     /// clock), and bounding it keeps downstream EWMA arithmetic in range.
     public static let plausibleRttMicroseconds: ClosedRange<Int64> =
         0...10_000_000
-    /// Beacons whose t1 stays matchable: at the 1 Hz default, an echo up
-    /// to 8 s late still yields a sample.
-    static let outstandingCapacity = 8
+    /// Beacons whose t1 stays matchable: an echo up to 1.6 s late still
+    /// counts when probes leave every 50 ms, and 32 s late at 1 Hz.
+    static let outstandingCapacity = 32
 
     public let intervalNanoseconds: UInt64
     public private(set) var nextDeadlineNanoseconds: UInt64?
@@ -78,6 +78,14 @@ public struct SessionBeaconClock: Equatable, Sendable {
         if next <= now { next = now + intervalNanoseconds }
         nextDeadlineNanoseconds = next
         return pendingBeacon(hostMicroseconds: hostMicroseconds)
+    }
+
+    /// An extra beacon that asks the path to prove itself, off the cadence
+    /// and without moving it.
+    public mutating func makeProbeBeacon(
+        hostMicroseconds: UInt64
+    ) -> ClockBeacon {
+        pendingBeacon(hostMicroseconds: hostMicroseconds)
     }
 
     /// Commits exactly one successfully emitted beacon sequence and

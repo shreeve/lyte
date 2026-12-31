@@ -14,10 +14,12 @@ public struct SessionLifecycleVerdict: Sendable {
 /// projects its local freeze/resume actions into video admission. `Session` retains every external effect: reliable messages,
 /// estimator and pacer changes, keyframe causes, counters, and events.
 ///
-/// FROZEN deliberately suppresses video only. Audio remains admitted as the
-/// path probe until the terminal CLOSED state suppresses both media lanes.
+/// FROZEN deliberately suppresses video only. Audio remains admitted until
+/// the terminal CLOSED state suppresses both media lanes. The lane also says
+/// when a silent path owes a probe (`SessionPathProbe`).
 public struct SessionLifecycleLane: Sendable {
     private var machine: SessionStateMachine<HostClock>
+    private var probe = SessionPathProbe()
 
     public private(set) var nextDeadlineNanoseconds: UInt64?
 
@@ -92,6 +94,31 @@ public struct SessionLifecycleLane: Sendable {
         nextDeadlineNanoseconds = machine.timerDeadline.map {
             $0.microseconds &* 1_000
         }
+    }
+
+    /// When the path next owes a probe beacon; nil while it owes none.
+    public var probeDeadlineNanoseconds: UInt64? {
+        guard machine.state != .closed else { return nil }
+        return probe.deadline(
+            silentSince: silentSinceNanoseconds,
+            isFrozen: machine.state == .frozen)
+    }
+
+    /// A cadence beacon left at `now`, which serves as a probe.
+    public mutating func noteBeacon(at now: UInt64) {
+        probe.noteBeacon(at: now)
+    }
+
+    /// True when a probe beacon leaves at `now`.
+    public mutating func takeDueProbe(now: UInt64) -> Bool {
+        guard machine.state != .closed else { return false }
+        return probe.takeDue(
+            silentSince: silentSinceNanoseconds,
+            isFrozen: machine.state == .frozen, now: now)
+    }
+
+    private var silentSinceNanoseconds: UInt64? {
+        machine.silenceAnchor.map { $0.microseconds &* 1_000 }
     }
 
     private static func instant(_ nanoseconds: UInt64) -> HostTimestamp {

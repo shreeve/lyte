@@ -375,12 +375,27 @@ final class SessionLifecycleGateTests: XCTestCase {
         XCTAssertEqual(loop.session.lifecycleState, .recovery)
         XCTAssertTrue(loop.session.takeFreshKeyframeRequest(),
                       "RECOVERY forces an IDR")
-        let flowing = try loop.session.ingestVideoFrame(
+        // A frame already in the encoder when the path came back refers to
+        // the suppressed one, and the client would see no numbering gap.
+        let orphan = try loop.session.ingestVideoFrame(
             syntheticFrame(byteCount: 500),
             captureTimestampMicroseconds: 2, isKeyframe: false,
             now: t * 1_000
         )
-        XCTAssertGreaterThan(flowing, 0, "RECOVERY: sends may flow again")
+        XCTAssertEqual(orphan, 0, "its reference was never sent")
+        XCTAssertEqual(
+            loop.session.lastAdmittedVideoFrameNumber,
+            admittedBeforeSuppression)
+        XCTAssertTrue(loop.session.takeFreshKeyframeRequest(),
+                      "a refused frame still owes the IDR")
+        for isKeyframe in [true, false] {
+            let flowing = try loop.session.ingestVideoFrame(
+                syntheticFrame(byteCount: 500, irap: isKeyframe),
+                captureTimestampMicroseconds: 3, isKeyframe: isKeyframe,
+                now: t * 1_000
+            )
+            XCTAssertGreaterThan(flowing, 0, "RECOVERY: sends may flow again")
+        }
 
         // Two clean 25 ms feedback windows graduate back to ACTIVE —
         // the verdicts are the estimator's (clean reports,
@@ -428,6 +443,104 @@ final class SessionLifecycleGateTests: XCTestCase {
             now: (t + 350_000) * 1_000, hostMicroseconds: t + 350_000)
         XCTAssertEqual(loop.session.lifecycleState, .frozen,
                        "an unanswered frame still freezes at 350 ms")
+    }
+
+    /// A client that echoes every beacon it hears and reports nothing: a
+    /// still, silent screen whose last frame never arrived.
+    private struct EchoingClient: PeerBackedClient {
+        var peer: SealedCtrlPeer<ClientClock>
+        var echoes: [[UInt8]] = []
+
+        mutating func absorb(_ bytes: [UInt8], nowMicros: UInt64) throws {
+            guard case .plain(_, let plaintext) =
+                    try peer.absorb(bytes, nowMicros: nowMicros),
+                  plaintext.first == CtrlMessageType.clockBeacon
+            else { return }
+            let beacon = try ClockBeacon.decode(plaintext)
+            let now = ClientTimestamp(microseconds: nowMicros)
+            echoes.append(try peer.datagram(
+                body: BeaconEcho(
+                    beaconSeq: beacon.beaconSeq, hostSend: beacon.hostSend,
+                    clientReceive: now, clientSend: now
+                ).encode(),
+                sealed: true, timestamp: nowMicros))
+        }
+    }
+
+    /// A still-screen session with the shipping 1 Hz beacon, one frame
+    /// just sent and lost whole. Runs `duration` in 1 ms steps; the path
+    /// carries nothing either way while `isDown`. Returns each lifecycle
+    /// change with its instant after the frame, in µs.
+    private func loseOneFrame(
+        duration: UInt64, isDown: (UInt64) -> Bool
+    ) throws -> [(state: SessionState, at: UInt64)] {
+        let idle = Capabilities.wireDefault.declaringIdleFeedback()
+        let loopValue = try establish(
+            clientCapabilities: idle, hostCapabilities: idle,
+            beaconIntervalNS: 1_000_000_000)
+        let loop = loopValue
+        var client = EchoingClient(peer: loop.client.peer)
+        // Just past a beacon and its echo, so the next is most of 1 s off.
+        var t: UInt64 = 1_005_000
+        _ = try loop.host.exchange(&client, at: t)
+        client.echoes.append(try client.peer.datagram(
+            channel: .feedback,
+            body: try FeedbackReport(
+                clientTimestamp: ClientTimestamp(microseconds: t)).encode(),
+            timestamp: t))
+        for echo in client.echoes { loop.host.receive(echo, at: t) }
+        client.echoes = []
+
+        t += 1_000
+        let sentAt = t
+        XCTAssertGreaterThan(try loop.session.ingestVideoFrame(
+            syntheticFrame(byteCount: 500),
+            captureTimestampMicroseconds: 1, isKeyframe: false,
+            now: t * 1_000), 0)
+        loop.session.pump(now: t * 1_000)
+        XCTAssertFalse(loop.host.take {
+            (try? Envelope.decode($0.bytes))?.0.channel == .videoActive
+        }.isEmpty)
+
+        var changes: [(state: SessionState, at: UInt64)] = []
+        while t < sentAt + duration {
+            t += 1_000
+            var events = loop.host.advance(to: t)
+            if isDown(t - sentAt) {
+                _ = loop.host.take { _ in true }
+            } else {
+                try loop.host.deliver(to: &client, at: t)
+                for echo in client.echoes {
+                    events += loop.host.receive(echo, at: t)
+                }
+                client.echoes = []
+            }
+            for case .lifecycleChanged(let state) in events {
+                changes.append((state, t - sentAt))
+            }
+        }
+        return changes
+    }
+
+    /// One frame lost whole leaves the client nothing to report. The path
+    /// still answers, so the host must not freeze it, restart from an IDR
+    /// and halve the rate.
+    func testGateOneLostFrameDoesNotFreezeALivePath() throws {
+        let changes = try loseOneFrame(duration: 3_000_000) { _ in false }
+        XCTAssertEqual(changes.map(\.state), [])
+    }
+
+    /// The host freezes a dead path at its 350 ms bar, and leaves FROZEN
+    /// soon after the path returns even with no audio to probe it.
+    func testGateFrozenHostNoticesAReturningPathPromptly() throws {
+        for outage in stride(from: UInt64(400_000), to: 1_400_000, by: 90_000) {
+            let changes = try loseOneFrame(duration: 3_000_000) { $0 < outage }
+            XCTAssertEqual(changes.first?.state, .frozen)
+            XCTAssertEqual(changes.first?.at, 350_000)
+            let back = try XCTUnwrap(changes.first { $0.state == .recovery })
+            XCTAssertLessThanOrEqual(
+                back.at, outage + 60_000, "outage \(outage) µs")
+        }
     }
 
     /// Without key 17 the host keeps the evidence clock: the same quiet

@@ -103,8 +103,9 @@ public final class LyteVideoPipeline: @unchecked Sendable {
     private let onFecImpossible: (@Sendable (FrameNumber, _ presumedLostDataShards: Int, _ bestCaseParityShards: Int) -> Void)?
     /// The NACK policy's feed.
     private let onRepairSignal: (@Sendable (VideoRepairSignal, ClientTimestamp) -> Void)?
-    /// A decoded frame that CoreMedia refused to wrap: the reference chain
-    /// is broken although the repair policy heard it decoded.
+    /// A decoded frame that never reached the sink, because CoreMedia
+    /// refused to wrap it or no keyframe came before it: the reference
+    /// chain is broken although the repair policy heard it decoded.
     private let onSampleFailure: (@Sendable (FrameNumber) -> Void)?
 
     private var evictionTimer: DispatchSourceTimer?
@@ -116,7 +117,8 @@ public final class LyteVideoPipeline: @unchecked Sendable {
     ///     as unrecoverable from plausible arrivals.
     ///   - onRepairSignal: the NACK policy's event feed.
     ///   - onSampleFailure: fired once per decoded frame whose sample (or
-    ///     format description) failed to build, on the sample worker.
+    ///     format description) failed to build, or that came before any
+    ///     keyframe, on the sample worker.
     ///   - nowNanoseconds: the shell's monotonic clock. All convenience
     ///     timestamps and lock/build telemetry derive from this one source.
     public init(
@@ -345,7 +347,16 @@ public final class LyteVideoPipeline: @unchecked Sendable {
             case .fecImpossible(let frame, let lost, let parity):
                 onFecImpossible?(frame, lost, parity)
             case .repairSignal(let signal, let now):
-                onRepairSignal?(signal, now)
+                // Lost frames are reported behind the samples before them:
+                // reported early, a keyframe still being built ahead of
+                // the loss would pass for the answer to it.
+                if asynchronousSampleBuild, case .framesGone = signal {
+                    sampleQueue.async { [self] in
+                        onRepairSignal?(signal, now)
+                    }
+                } else {
+                    onRepairSignal?(signal, now)
+                }
             }
         }
     }
@@ -394,6 +405,10 @@ public final class LyteVideoPipeline: @unchecked Sendable {
                 sampleBuildMicroseconds: elapsed,
                 assemblyLockHoldMicroseconds: assemblyLockHoldMicroseconds)
             sink.submit(sample: sample, unit: unit)
+        } else {
+            // A lost opening keyframe leaves no numbering gap to report:
+            // this frame is the only sign of it.
+            onSampleFailure?(unit.frameNumber)
         }
     }
 
