@@ -63,8 +63,8 @@ owns which concept, target by target, is
   Client and Host libraries. It owns no production code and does not
   justify a dependency between Client and Host.
 
-`lean/` is not a package: it holds Lean 4 proofs about the transport's
-counters and reliable delivery and ships nothing. A change to the Swift it models changes the
+`lean/` is not a package: it holds Lean 4 proofs about the protocol's
+rules and ships nothing. A change to the Swift it models changes the
 model with it ([lean/README.md](lean/README.md)).
 
 Client never imports Host and Host never imports Client. Every package uses

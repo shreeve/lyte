@@ -174,13 +174,11 @@ say whether they ran.
 
 ## The Lean gate — `Scripts/CI/test-lean.sh`
 
-Required when a change touches `lean/` or the Swift it models: in
-`Wire/Sources/LyteWire/`, `Crypto/Noise/NoiseTransport.swift` and
-`Arq/ArqEndpoint.swift`. It builds the
-proofs in [`lean/`](../lean/README.md), re-checks them with `leanchecker`,
-fails on any axiom past Lean's standard three, then replays the models'
-traces through the real transport and endpoints (`LeanTransportTests` and
-`LeanArqTests`, skipped in the other gates). Needs `brew install elan-init`.
+Required when a change touches `lean/` or the Swift it models, which
+[`lean/README.md`](../lean/README.md) lists. It builds the proofs, re-checks
+them with `leanchecker`, fails on any axiom past Lean's standard three, then
+replays the models' traces through the real Swift (the `Lean…Tests` suites,
+skipped in the other gates). Needs `brew install elan-init`.
 
 ## The pup gate — `Scripts/CI/test-all-pup.sh`
 
