@@ -71,7 +71,7 @@ ssh pup 'sudo cp -p /etc/avahi/avahi-daemon.conf.pre-ipv4only /etc/avahi/avahi-d
 ### A stream that hiccups on a rhythm
 
 Suspect the host's Wi-Fi before Lyte. This has cost two long
-investigations, and one command settles it. It runs for 11 minutes, with no
+investigations, and one command shows whether it is at fault. It runs for 11 minutes, with no
 stream needed, and lists the radio's scans and every ping to the router over
 40 ms in order of time:
 
@@ -84,11 +84,12 @@ ssh pup 'gw=$(ip route | awk "/^default/ { print \$3; exit }")
 
 | What it shows | Cause | Fix |
 |---|---|---|
-| Bursts of slow pings between `scan started` and `scan finished`, about 306 s apart | The host is scanning. GNOME's location service does it, most likely for the automatic time zone ([study](history/20261230-235900-pup-location-scan-stalls.md)) | Ethernet, or turn off Location Services |
+| Bursts of slow pings between `scan started` and `scan finished`, about 306 s apart | The host is scanning. GNOME's location service does it, most likely for the automatic time zone ([study](history/20261230-235900-pup-location-scan-stalls.md)) | Ethernet, or [turn the location service off](#pups-location-service-stays-off) |
 | Bursts about 10 s apart and no scans | The access point's radio is going silent ([study](history/20260801-075746-lyte-pup-scan-stall-study.md), first addendum) | Ethernet, or another band |
 | Few slow pings | Not the host's Wi-Fi: ping the router from the Mac the same way | |
 
-Ethernet removes the host's radio from the path and fixes both. In the host log
+A clean result does not clear Lyte: a stream can hiccup for more than one
+reason. Ethernet removes the host's radio from the path and avoids both. In the host log
 the same fault reads `rate: ↓ … (queuing-delay overuse)` at a steady spacing.
 To name the program behind a scan, watch who calls `Scan` until one happens:
 
@@ -96,6 +97,21 @@ To name the program behind a scan, watch who calls `Scan` until one happens:
 ssh pup 'sudo busctl monitor fi.w1.wpa_supplicant1 | grep -m1 "Member=Scan *$"'   # Sender=:1.62
 ssh pup 'busctl status :1.62 | grep Comm='                                   # Comm=geoclue
 ```
+
+### pup's location service stays off
+
+Off since 2026-12-31, because its scans stall the stream. The setting stops
+the desktop asking for a location, and the mask keeps anything else from
+starting the service, across restarts and upgrades. pup's time zone does not
+follow its location.
+
+```sh
+gsettings set org.gnome.system.location enabled false   # in pup's desktop session
+sudo systemctl mask --now geoclue.service
+systemctl is-enabled geoclue.service                    # masked
+```
+
+To undo, set it to `true` and run `sudo systemctl unmask geoclue.service`.
 
 **Agents on the Mac.** Verify `ssh pup` from the shell running the gate.
 If it reports `No route to host`, check the network, SSH alias and macOS

@@ -82,7 +82,7 @@ reasoning and measurements, not for current behavior.
 | [Direct Eye plan](history/20260801-105800-direct-eye-plan.md) | 2026-08-01 | Complete (E5, `self-hosted` tag); its damage premise is corrected by the pixel-observation record | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | [E5 readiness audit](history/20260802-004559-e5-readiness-audit.md) | 2026-08-02 | Closed | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | [Harsh-path control plane](history/20260806-115922-harsh-path-control-plane.md) | 2026-08-06 | Closed campaign | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| [Location-scan stalls](history/20261230-235900-pup-location-scan-stalls.md) | 2026-12-30 | Closed: 306 s stalls from the host's location service scanning Wi-Fi | [OPERATIONS.md](OPERATIONS.md#a-stream-that-hiccups-on-a-rhythm) |
+| [Location-scan stalls](history/20261230-235900-pup-location-scan-stalls.md) | 2026-12-30 | Open: the host's location service scans Wi-Fi every 306 s, a likely culprit for part of the stream's hiccups | [OPERATIONS.md](OPERATIONS.md#a-stream-that-hiccups-on-a-rhythm) |
 
 ## Retired records
 

@@ -1,6 +1,6 @@
-# The five-minute hiccup — pup's location service scans Wi-Fi
+# The five-minute hiccup — pup's location service is a likely culprit
 
-> **Status:** Historical — current truth: [OPERATIONS.md](../OPERATIONS.md#a-stream-that-hiccups-on-a-rhythm).
+> **Status:** Open until a live stream runs clean without the scans — current truth: [OPERATIONS.md](../OPERATIONS.md#a-stream-that-hiccups-on-a-rhythm).
 
 **Date:** 2026-12-30 · **Machines:** the Mac (client) and pup (host, Wi-Fi
 only, 5 GHz channel 157, −60 dBm, power save off)
@@ -10,7 +10,21 @@ only, 5 GHz channel 157, −60 dBm, power save off)
 **Every 306 seconds GNOME's location service (`geoclue`) has pup's Wi-Fi radio
 leave its channel for 5 to 6 seconds to list nearby networks.** Packets wait
 100 ms and more while it is away. The rate estimator reads that as a queue and
-cuts the bitrate. Lyte is not at fault, and neither is the Mac's Wi-Fi.
+cuts the bitrate. This is a likely culprit for at least part of the hiccups felt
+while streaming, not a proven cause of all of them.
+
+## What this does and does not explain
+
+- **Measured:** the scans delay pup's packets, and the Mac's Wi-Fi shows nothing
+  at those moments.
+- **Inferred:** most bitrate cuts come from them. The cuts keep the same rhythm,
+  but no scan was recorded during a live stream.
+- **Not explained:** a 2.9-second freeze at 22:19:18 on 2026-12-30, about 30 other
+  freezes since October, most under 0.2 seconds, and the 80 gaps between cuts
+  that do not fit the rhythm.
+
+The service was turned off on 2026-12-31
+([how, and how to undo it](../OPERATIONS.md#pups-location-service-stays-off)).
 
 ## Evidence
 
