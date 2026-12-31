@@ -6,7 +6,7 @@ enum DialFailure: Equatable {
     /// stayed silent, or everything that came back from its address failed
     /// to authenticate (stale or forged). A restarting host looks exactly
     /// like this, so it is retried.
-    case unanswered
+    case unanswered(HandshakeExhausted)
     /// macOS Local Network privacy refused the socket.
     case localNetwork(LocalNetworkAccessProblem)
     /// Retrying cannot help.
@@ -18,6 +18,6 @@ enum DialFailure: Equatable {
             self = .localNetwork(problem)
             return
         }
-        self = error is HandshakeExhausted ? .unanswered : .refused
+        self = (error as? HandshakeExhausted).map(Self.unanswered) ?? .refused
     }
 }

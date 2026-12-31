@@ -19,6 +19,43 @@ final class LytePairingOutcomeTextTests: XCTestCase {
         XCTAssertEqual(LytePairing.Outcome.failed("bind: x").failureMessage, "bind: x")
     }
 
+    /// A person reads who did not answer and what to check, never the
+    /// datagram counters.
+    func testAnUnansweredHandshakeReadsAsPlainWords() {
+        let silent = HandshakeExhausted(
+            host: "10.0.0.249", port: 41_151,
+            counters: .init())
+        XCTAssertEqual(silent.message(hostName: "pup"),
+            "pup didn’t answer at 10.0.0.249:41151. Check that it’s on and "
+                + "that its Lyte host is running, then try again.")
+        XCTAssertTrue(silent.message(hostName: nil)
+            .hasPrefix("The host didn’t answer at 10.0.0.249:41151."))
+
+        let rejected = HandshakeExhausted(
+            host: "10.0.0.249", port: 41_151, counters: .init(),
+            lastRejection: "authenticationFailed")
+        XCTAssertEqual(rejected.message(hostName: "pup"),
+            "Something answered at 10.0.0.249:41151, but Lyte couldn’t "
+                + "verify that it’s pup. Try again. If pup was reinstalled, "
+                + "pair with it again.")
+    }
+
+    /// A host that cannot read message 1 says nothing, so silence while
+    /// pairing is a stopped host or a wrong key; the sheet names both.
+    func testAnUnansweredPairingNamesWhatToCheck() {
+        let silent = HandshakeExhausted(
+            host: "10.0.0.249", port: 41_151, counters: .init())
+        XCTAssertEqual(silent.pairingMessage,
+            "No answer from 10.0.0.249:41151. Check that the host is running "
+                + "with --pair and that the host key matches the one it printed.")
+        let rejected = HandshakeExhausted(
+            host: "10.0.0.249", port: 41_151, counters: .init(),
+            lastRejection: "authenticationFailed")
+        XCTAssertEqual(rejected.pairingMessage,
+            "Something answered at 10.0.0.249:41151, but not with this host "
+                + "key. Check the key against the one the host printed.")
+    }
+
     func testPinPairedStampsAndReportsFreshness() throws {
         var store = PinnedHostStore()
         let key = (0..<32).map { UInt8($0) }

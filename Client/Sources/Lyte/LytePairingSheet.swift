@@ -154,6 +154,9 @@ struct LytePairingSheet: View {
                     .foregroundStyle(.secondary)
                 TextField("6 digits", text: $pin)
                     .textFieldStyle(.roundedBorder)
+                    // A bordered field's height follows its control size,
+                    // not its font; smaller sizes clip these digits.
+                    .controlSize(.extraLarge)
                     .font(.system(size: 24, weight: .semibold, design: .monospaced))
                     .frame(width: 140)
             }

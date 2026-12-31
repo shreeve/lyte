@@ -95,8 +95,10 @@ public enum LytePairing {
             + "\(config.hostAddress):\(config.hostPort) …")
         do {
             try endpoint.bindAndHandshake()
-        } catch let error where error is TransportCryptoError
-                    || error is HandshakeExhausted {
+        } catch let error as HandshakeExhausted {
+            progress("\(error)")
+            return .failed(error.pairingMessage)
+        } catch let error as TransportCryptoError {
             return .failed("handshake failed: \(error)")
         } catch {
             return .failed("bind/handshake failed: \(error)")

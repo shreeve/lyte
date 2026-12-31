@@ -21,6 +21,8 @@ import LyteWire
 final class ConnectionModel {
     enum Failure {
         case ordinary(String)
+        /// The host never answered; the detail keeps the dial's counters.
+        case unanswered(String, diagnosticDetail: String)
         case localNetwork(
             LocalNetworkAccessProblem,
             diagnosticDetail: String
@@ -30,6 +32,8 @@ final class ConnectionModel {
             switch self {
             case .ordinary(let message):
                 return message
+            case .unanswered(_, let detail):
+                return "Lyte-UDP connect: \(detail)"
             case .localNetwork(let problem, let detail):
                 return "localNetwork(\(problem)): \(detail)"
             }
@@ -160,7 +164,7 @@ final class ConnectionModel {
     var dialsSinceConnect = 0
     /// The last failed dial before the first establishment — what the
     /// window reports when the establishment budget runs out.
-    var lastDialFailure: String?
+    var lastDialFailure: HandshakeExhausted?
 
     // MARK: Video
 

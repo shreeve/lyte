@@ -47,6 +47,30 @@ public struct HandshakeExhausted: Error, Equatable, Sendable,
             + counters.otherDatagrams
     }
 
+    /// What a person should read when a connect ends this way; the
+    /// counters stay in `description`.
+    public func message(hostName: String?) -> String {
+        let name = hostName ?? "the host"
+        guard lastRejection == nil else {
+            return "Something answered at \(host):\(port), but Lyte couldn’t "
+                + "verify that it’s \(name). Try again. If \(name) was "
+                + "reinstalled, pair with it again."
+        }
+        return "\(hostName ?? "The host") didn’t answer at \(host):\(port). "
+            + "Check that it’s on and that its Lyte host is running, then "
+            + "try again."
+    }
+
+    /// The same end while pairing. A host drops a message 1 it cannot
+    /// decrypt, so a mistyped host key looks like silence too.
+    public var pairingMessage: String {
+        lastRejection == nil
+            ? "No answer from \(host):\(port). Check that the host is running "
+                + "with --pair and that the host key matches the one it printed."
+            : "Something answered at \(host):\(port), but not with this host "
+                + "key. Check the key against the one the host printed."
+    }
+
     public var description: String {
         let lead = lastRejection.map { "message 2 rejected: \($0)" }
             ?? "no response from \(host):\(port) after "

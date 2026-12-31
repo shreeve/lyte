@@ -74,11 +74,20 @@ extension ConnectionModel {
             case .dial(let address, let port, _):
                 runRoamingDial(address: address, port: port)
             case .expired:
-                endLyteSession(reason:
-                    "Lyte-UDP connect: \(lastDialFailure ?? "no answer")")
+                endLyteSession(failure: unansweredFailure())
             }
         }
         armRoamingTask()
+    }
+
+    /// The connect's budget ran out. No dial may have finished inside it,
+    /// so the last one's account can be missing.
+    private func unansweredFailure() -> Failure {
+        guard let last = lastDialFailure else {
+            return .ordinary("\(hostName ?? "The host") didn’t answer. Try again.")
+        }
+        return .unanswered(last.message(hostName: hostName),
+                           diagnosticDetail: String(describing: last))
     }
 
     /// One standing task sleeps to the policy's next deadline and ticks.
@@ -207,8 +216,8 @@ extension ConnectionModel {
     private func dialFailed(_ error: any Error) {
         if case .connecting = phase {
             switch DialFailure(error) {
-            case .unanswered:
-                lastDialFailure = String(describing: error)
+            case .unanswered(let exhausted):
+                lastDialFailure = exhausted
                 phase = .connecting("\(hostName ?? "The host") isn't answering — "
                     + "it may be restarting; still trying…")
             case .localNetwork(let problem):
