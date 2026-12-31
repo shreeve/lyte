@@ -6,3 +6,5 @@ import Lyte.Reliable
 import Lyte.Freeze
 import Lyte.Path
 import Lyte.Roam
+import Lyte.Shot
+import Lyte.OneShot

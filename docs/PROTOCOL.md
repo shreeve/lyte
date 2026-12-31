@@ -287,7 +287,10 @@ reserves a whole message (262,144 bytes) of a 1 MiB receive budget: a
 segment that would open a group whose reservation does not fit is refused
 unacknowledged, and an admitted group is never refused. A group given up
 (poisoned or expired) closes at the cumulative point it reached, so late
-retransmits are acknowledged truthfully and never reopen it.
+retransmits are acknowledged truthfully and never reopen it. One-shot ids
+come around after 65,535, so a sender never has two unacknowledged ones
+8,192 or more ids apart (`sendOneShot` throws `queueFull`), and a receiver
+remembers a closed group until the ids half the space later close.
 
 Pinned by `arq-v1.json`.
 

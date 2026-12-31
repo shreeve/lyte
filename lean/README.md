@@ -1,12 +1,8 @@
 # Lyte's protocol rules, proved in Lean
 
-Lean 4 models of the replay window, counter reconstruction, and nonces in
-[`NoiseTransport.swift`](../Wire/Sources/LyteWire/Crypto/Noise/NoiseTransport.swift),
-and of the ordered stream in
-[`ArqEndpoint.swift`](../Wire/Sources/LyteWire/Arq/ArqEndpoint.swift), and of the
-rules for freezing, changing network path, and finding a lost host, with proofs about
-them and a check that the Swift agrees. Nothing here ships, and building Lyte does not
-need Lean.
+Lean 4 models of the rules that decide whether a session works, with proofs about them
+and a check that the Swift agrees. Each section below names the Swift it models. Nothing
+here ships, and building Lyte does not need Lean.
 
 ```sh
 brew install elan-init     # once; elan fetches the version in lean-toolchain
@@ -83,6 +79,20 @@ network changes report, in any order.
 | `path_change_dials_sighting` | On a silent session, a network change at once dials a host already in sight |
 | `no_spin` | Two passes at one instant finish the work due then |
 
+### One-shot messages
+
+A one-shot's 16-bit id comes around after 65,535 of them, so these also show that an
+id never stands for two messages at once. They hold for every timer and resend rule,
+and even if the receiver gives a group up at any moment.
+
+| Theorem | Says |
+|---|---|
+| [`one_shots`](Lyte/OneShot.lean) | Each one-shot is delivered at most once, whole and unmodified, and one reported acknowledged has been delivered |
+| [`next_id_free`](Lyte/OneShot.lean) | The next id is never 0, no unacknowledged one-shot uses it, and the receiver has forgotten the last one that did |
+| [`send_succeeds`](Lyte/OneShot.lean) | A one-shot is not held back while every unacknowledged one is among the last 8,190 sent |
+| [`one_shot_ack_never_refused`](Lyte/OneShot.lean) | An honest ACK is never taken for a forgery |
+| [`one_shots_never_stuck`](Lyte/OneShot.lean) | While any one-shot is unacknowledged and the receiver has given none of them up, one can move: it has a segment to cut, or one round trip that gets through acknowledges its oldest. So the limit on open groups never holds them all back |
+
 All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
@@ -101,21 +111,15 @@ All of them rest on Lean's three standard axioms only; the script fails otherwis
   sequence numbers in question lie within 32,767 of each other.
 - **For finding the host,** that the driver answers every scan and dial, and ports and
   identities are left out of the model.
+- **No time.** That a timer always fires soon enough is tested, not proved. A group
+  the receiver gives up is never delivered or acknowledged, and its sender is not told.
+- **One-shots sent by `sendOneShot(message:now:)`.** Ids a caller picks for itself are
+  not modeled.
+- **The stream and one-shots apart.** Each is proved alone. That they do not disturb
+  each other in one endpoint is checked by the traces, which mix them.
 - **Fewer than 2^64 datagrams per channel.** Counters are natural numbers here and
   `UInt64` in Swift.
 
 ## Does the Swift agree?
 
-The proofs are about the models. [`TransportCases.lean`](TransportCases.lean) runs
-the same definitions over recoveries across chosen gaps and 300 random runs of loss,
-reordering, repeats, forgeries, and oversized jumps, and writes down every result.
-[`LeanTransportTests`](../Wire/Tests/LyteWireTests/Crypto/Noise/LeanTransportTests.swift)
-replays them, about 68,000 steps, through a real pair of transports with real
-encryption. [`ArqCases.lean`](ArqCases.lean) does the same for the ordered stream,
-through the 16-bit wrap and with segments and ACKs no honest end would send, and
-[`LeanArqTests`](../Wire/Tests/LyteWireTests/Arq/LeanArqTests.swift) replays its
-175,000 steps through a real pair of endpoints. [`FreezeCases.lean`](FreezeCases.lean),
-[`PathCases.lean`](PathCases.lean), and [`RoamCases.lean`](RoamCases.lean) do it for the
-session machine and the host's lane, the path validator, and the roaming policy: random
-runs, about 135,000 steps, with times that fall on, just before, and just after each
-deadline. That is strong evidence, not proof: they cover the runs they make.
+@@TAIL@@

@@ -43,5 +43,6 @@ compare ArqCases LYTE_LEAN_ARQ_CASES LeanArqTests
 compare FreezeCases LYTE_LEAN_FREEZE_CASES LeanFreezeTests Host
 compare PathCases LYTE_LEAN_PATH_CASES LeanPathTests Host
 compare RoamCases LYTE_LEAN_ROAM_CASES LeanRoamTests Client
+compare OneShotCases LYTE_LEAN_ONE_SHOT_CASES LeanOneShotTests
 
 echo "Lean gate PASSED"

@@ -39,3 +39,8 @@ import Lyte
 #print axioms Lyte.Roam.healthy_session_is_kept
 #print axioms Lyte.Roam.path_change_dials_sighting
 #print axioms Lyte.Roam.no_spin
+#print axioms Lyte.one_shots
+#print axioms Lyte.next_id_free
+#print axioms Lyte.send_succeeds
+#print axioms Lyte.one_shot_ack_never_refused
+#print axioms Lyte.one_shots_never_stuck
