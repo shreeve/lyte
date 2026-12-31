@@ -41,6 +41,23 @@ either end chooses to send, so for every timer and resend rule.
 | [`ack_never_refused`](Lyte/Reliable.lean) | An honest ACK is never taken for a forgery |
 | [`accepted_in_reach`](Lyte/Reliable.lean) | The replay window refuses datagrams 64 or more behind the newest, which keeps the stream's 16-bit numbers unambiguous |
 
+### Capability negotiation
+
+[`Negotiation.lean`](Lyte/Negotiation.lean) models `Capabilities` and
+`CapabilityNegotiator`, whatever the two ends declare.
+
+| Theorem | Says |
+|---|---|
+| [`ends_agree`](Lyte/Negotiation.lean), [`intersect_comm`](Lyte/Negotiation.lean) | Once both ends have agreed, they agreed to the same set, whatever each declared, unknown keys included |
+| [`nothing_undeclared`](Lyte/Negotiation.lean), [`nothing_lost`](Lyte/Negotiation.lean) | The agreement is exactly what both declared, and never above either end's limit |
+| [`omitted_is_unsupported`](Lyte/Negotiation.lean) | Leaving out an optional key is the same as declaring it unsupported |
+| [`images_iff`](Lyte/Negotiation.lean) | Clipboard images are on only when both ends declared both keys 10 and 12 |
+| [`first_declaration_decides`](Lyte/Negotiation.lean) | Repeated, late, or changed declarations change nothing |
+| [`operative_in_bounds`](Lyte/Negotiation.lean) | No proposal moves the datagram size outside the floor and the agreed ceiling |
+| [`ctrl_finds_agreement`](Lyte/Negotiation.lean) | A gated CTRL message always finds its reader already agreed |
+| [`bulk_can_come_early`](Lyte/Negotiation.lean), [`bulk_after_agreement`](Lyte/Negotiation.lean) | Channel 8 can arrive before its reader has agreed, and is never refused after, so a reader must leave it unacknowledged until then |
+| [`send_rule_never_harsher`](Lyte/Negotiation.lean), [`slow_client_has_send_rule`](Lyte/Negotiation.lean) | A host may take key 17's silence rule from its own declaration: it never freezes earlier for it, and a client that has slowed its reports always has a host that uses it |
+
 All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
