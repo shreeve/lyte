@@ -36,6 +36,10 @@ Sparkle shows in the update window (docs/RELEASING.md).
   after them could show damage or freeze until Lyte asked for a second
   keyframe.
 
+- **No flash of garbage as a Linux host's freeze ends.** A frame the host was
+  still encoding when the network came back could be sent without the one it
+  builds on.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a

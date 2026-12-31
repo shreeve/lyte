@@ -375,12 +375,27 @@ final class SessionLifecycleGateTests: XCTestCase {
         XCTAssertEqual(loop.session.lifecycleState, .recovery)
         XCTAssertTrue(loop.session.takeFreshKeyframeRequest(),
                       "RECOVERY forces an IDR")
-        let flowing = try loop.session.ingestVideoFrame(
+        // A frame already in the encoder when the path came back refers to
+        // the suppressed one, and the client would see no numbering gap.
+        let orphan = try loop.session.ingestVideoFrame(
             syntheticFrame(byteCount: 500),
             captureTimestampMicroseconds: 2, isKeyframe: false,
             now: t * 1_000
         )
-        XCTAssertGreaterThan(flowing, 0, "RECOVERY: sends may flow again")
+        XCTAssertEqual(orphan, 0, "its reference was never sent")
+        XCTAssertEqual(
+            loop.session.lastAdmittedVideoFrameNumber,
+            admittedBeforeSuppression)
+        XCTAssertTrue(loop.session.takeFreshKeyframeRequest(),
+                      "a refused frame still owes the IDR")
+        for isKeyframe in [true, false] {
+            let flowing = try loop.session.ingestVideoFrame(
+                syntheticFrame(byteCount: 500, irap: isKeyframe),
+                captureTimestampMicroseconds: 3, isKeyframe: isKeyframe,
+                now: t * 1_000
+            )
+            XCTAssertGreaterThan(flowing, 0, "RECOVERY: sends may flow again")
+        }
 
         // Two clean 25 ms feedback windows graduate back to ACTIVE —
         // the verdicts are the estimator's (clean reports,
