@@ -240,6 +240,26 @@ final class NoiseTransportTests: XCTestCase {
         }
     }
 
+    /// A resumed stream whose seqs land on the newest 64 counters looks
+    /// like replays at first. Those refusals count toward the resync like
+    /// any other, so the gap costs no more datagrams than its neighbors.
+    func testReceiverResyncsWhenTheGapLandsOnTheReplayWindow() throws {
+        let window = Set<UInt64>(0...79)
+        for gap: UInt64 in [65_472, 65_500, 65_536, 131_072, 327_600] {
+            var (client, host) = try NoisePair.transports()
+            let first = 79 + gap
+            let resumed = Set(first...(first + 40))
+            let sealed = try sealAcross(
+                &client, through: first + 40, keeping: window.union(resumed))
+            let opened = sealed.map { (try? open(&host, $0)) != nil }
+            XCTAssertEqual(opened.prefix(window.count).filter { $0 }.count,
+                           window.count, "gap \(gap)")
+            XCTAssertEqual(
+                opened.dropFirst(window.count).filter { !$0 }.count, 8,
+                "gap \(gap): datagrams lost before resync")
+        }
+    }
+
     /// Forged datagrams in the stuck state neither resync the receiver
     /// nor stop a genuine datagram from resyncing it afterwards.
     func testForgeriesNeverResyncTheReceiver() throws {

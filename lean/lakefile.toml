@@ -1,0 +1,9 @@
+name = "lyte"
+defaultTargets = ["Lyte"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Lyte"

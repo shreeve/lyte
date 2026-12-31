@@ -172,6 +172,15 @@ The package suites inherit the environment, so
 hardware tests on a Mac with real devices (the owner's). The last lines
 say whether they ran.
 
+## The Lean gate — `Scripts/CI/test-lean.sh`
+
+Required when a change touches `lean/` or the Swift it models, which is
+`Wire/Sources/LyteWire/Crypto/Noise/NoiseTransport.swift`. It builds the
+proofs in [`lean/`](../lean/README.md), re-checks them with `leanchecker`,
+fails on any axiom past Lean's standard three, then replays the model's
+traces through the real transport (`LeanTransportTests`, skipped in the
+other gates). Needs `brew install elan-init`.
+
 ## The pup gate — `Scripts/CI/test-all-pup.sh`
 
 One ssh session to `LYTE_PUP_HOST` (default `pup`) fingerprints protected
