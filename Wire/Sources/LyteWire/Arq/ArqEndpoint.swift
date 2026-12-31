@@ -17,7 +17,8 @@
 // Loss recovery is RFC 9002-shaped:
 //   - SRTT/RTTVAR from ACKs of segments sent exactly once (Karn), PTO =
 //     SRTT + max(4·RTTVAR, granularity), exponential backoff per group
-//     while it makes no progress, reset on progress.
+//     while it makes no progress, up to `maxPtoBackoffMicroseconds`,
+//     reset on progress.
 //   - Fast retransmit at packet-threshold 3 fires only when an ACK
 //     ADVANCES the group's highest acked seq, so a replayed ACK buys no
 //     retransmits that fresh information would not have bought.
@@ -40,9 +41,13 @@ public struct ArqConfig: Hashable, Sendable {
     public var granularityMicroseconds: Int64
     /// PTO clamp, before backoff.
     public var minPtoMicroseconds: Int64
-    /// PTO ceiling, after backoff — bounds retransmit rate under
-    /// blackout and forged-ACK adversity alike.
+    /// PTO clamp, before backoff.
     public var maxPtoMicroseconds: Int64
+    /// Backoff never stretches a PTO past this; a longer unbacked PTO
+    /// stands. Only a probe discovers that a dark path is back, so this
+    /// is how long the stream can stay dead after the network returns,
+    /// and two probe segments per interval is its cost while dark.
+    public var maxPtoBackoffMicroseconds: Int64
     /// Backoff doubling stops here (2^6 = 64× before the max clamp).
     public var maxPtoBackoffExponent: Int
     /// Segments retransmitted per PTO expiry (QUIC probes send up to 2
@@ -103,6 +108,7 @@ public struct ArqConfig: Hashable, Sendable {
         granularityMicroseconds: Int64 = 1_000,
         minPtoMicroseconds: Int64 = 10_000,
         maxPtoMicroseconds: Int64 = 8_000_000,
+        maxPtoBackoffMicroseconds: Int64 = 200_000,
         maxPtoBackoffExponent: Int = 6,
         ptoProbeSegments: Int = 2,
         packetThreshold: Int = 3,
@@ -122,6 +128,7 @@ public struct ArqConfig: Hashable, Sendable {
         self.granularityMicroseconds = granularityMicroseconds
         self.minPtoMicroseconds = minPtoMicroseconds
         self.maxPtoMicroseconds = maxPtoMicroseconds
+        self.maxPtoBackoffMicroseconds = maxPtoBackoffMicroseconds
         self.maxPtoBackoffExponent = maxPtoBackoffExponent
         self.ptoProbeSegments = ptoProbeSegments
         self.packetThreshold = packetThreshold
@@ -861,12 +868,16 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
         }
 
         // Fast retransmit, gated on a NEW high mark (replay-proof): every
-        // live segment packetThreshold or more behind it goes again once.
+        // live segment packetThreshold or more behind it goes again, a
+        // quarter round trip or more after its last copy. The early
+        // copies insure a retransmission that is itself lost; without
+        // the spacing every ACK of a busy stream would buy one.
         let advanced = state.highestAckedEver.map {
             Int16(bitPattern: claimHigh &- $0) > 0
         } ?? true
         if advanced {
             state.highestAckedEver = claimHigh
+            let copySpacing = (rtt.srttMicroseconds ?? 0) / 4
             // Still inside the ring: compaction moved base forward by
             // what it retired, never past the claim.
             let reach = highOffset - Int(state.base &- baseBefore)
@@ -874,7 +885,10 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
             if reach >= 0 {
                 for index in state.head...(state.head + reach) {
                     guard var out = state.slots[index],
-                          !out.needsSend, !out.fastRetransmitConsumed
+                          !out.needsSend, !out.fastRetransmitConsumed,
+                          out.sendCount == 1
+                              || now.microseconds(since: out.lastSentAt)
+                                  >= copySpacing
                     else { continue }
                     out.needsSend = true
                     out.fastRetransmitConsumed = true
@@ -1042,9 +1056,9 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
         guard let lastSend = state.lastSendAt, state.inFlight > 0 else {
             return nil
         }
-        let interval = min(
-            pto << state.backoffExponent, config.maxPtoMicroseconds
-        )
+        let interval = max(pto, min(
+            pto << state.backoffExponent, config.maxPtoBackoffMicroseconds
+        ))
         return lastSend.advanced(byMicroseconds: interval)
     }
 
