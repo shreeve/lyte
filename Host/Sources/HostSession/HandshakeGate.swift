@@ -29,7 +29,8 @@
 // costs the Noise DH. Cookie admissions therefore spend from their own
 // (larger) bucket, each proven address (IP only; an IPv6 /64) from a small
 // share of it, an admission spends both or neither, and an exact replay of
-// a cookie already admitted is dropped before it spends anything.
+// a recently admitted cookie is dropped before it spends anything. The
+// memory is bounded: a forgotten one still pays from both budgets.
 //
 // Sans-IO: `now` is injected monotonic ns; the cookie secret is injected
 // bytes; the client tuple is opaque bytes the caller serializes (only the

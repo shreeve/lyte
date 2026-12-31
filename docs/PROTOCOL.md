@@ -125,7 +125,8 @@ message is 0x0F (a pairing-only run opens with share A, 0x0B)
   lifetime) and message 1 verbatim. Verified cookies spend from their own
   budget, each source IP (an IPv6 /64) from a small share of it; an
   admission spends both budgets or neither. The cookie itself still binds
-  address and port. A replay of an admitted cookie is dropped.
+  address and port. A replay of any of the last 256 admitted cookies is
+  dropped; an older one still spends from both budgets.
 - Message 1 carries no freshness, so a replayed one authenticates again.
   The host therefore commits to a client only when it proves key
   possession: its first authenticated transport datagram. Until then a
@@ -138,9 +139,12 @@ message is 0x0F (a pairing-only run opens with share A, 0x0B)
   still unconfirmed 12 s after message 2 last left is discarded; each
   verbatim resend restarts that span, which outlasts the client's longest
   retry schedule (5 × 2 s). The listening host also drops
-  any message 1 it already answered earlier in the process, so a captured
-  one replays at most once per host run and cannot hold the host against a
-  real client's next dial.
+  any message 1 among the last 1,024 it answered in the process, so a
+  captured one replays at most once until that many others have been
+  answered, and cannot hold the host against a real client's next dial. A
+  message 1 carries no order either: one delayed from an abandoned dial can
+  replace the answer to a newer dial that is not yet confirmed. The client
+  behind that answer hears nothing more and must dial again.
 - Handshake carriage (0x05, 0x06, 0x13, 0x14) is bare: it is not sealed and
   not ARQ-carried. A bare 0x05/0x06 after the client is confirmed is
   dropped.

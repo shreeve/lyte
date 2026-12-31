@@ -13,6 +13,10 @@ Scripts/CI/test-lean.sh    # proofs, then Swift against the models
 
 ### Counters
 
+These and the reliable delivery below model
+[`NoiseTransport.swift`](../Wire/Sources/LyteWire/Crypto/Noise/NoiseTransport.swift) and
+[`ArqEndpoint.swift`](../Wire/Sources/LyteWire/Arq/ArqEndpoint.swift).
+
 | Theorem | Says |
 |---|---|
 | [`no_replay`](Lyte/Receive.lean) | Whatever arrives, in any order and any number of times, no counter is accepted twice on a channel |
@@ -93,6 +97,49 @@ and even if the receiver gives a group up at any moment.
 | [`one_shot_ack_never_refused`](Lyte/OneShot.lean) | An honest ACK is never taken for a forgery |
 | [`one_shots_never_stuck`](Lyte/OneShot.lean) | While any one-shot is unacknowledged and the receiver has given none of them up, one can move: it has a segment to cut, or one round trip that gets through acknowledges its oldest. So the limit on open groups never holds them all back |
 
+### Capability negotiation
+
+[`Negotiation.lean`](Lyte/Negotiation.lean) models `Capabilities` and
+`CapabilityNegotiator`, whatever the two ends declare.
+
+| Theorem | Says |
+|---|---|
+| [`ends_agree`](Lyte/Negotiation.lean), [`intersect_comm`](Lyte/Negotiation.lean) | Once both ends have agreed, they agreed to the same set, whatever each declared, unknown keys included |
+| [`nothing_undeclared`](Lyte/Negotiation.lean), [`nothing_lost`](Lyte/Negotiation.lean) | The agreement is exactly what both declared, and never above either end's limit |
+| [`omitted_is_unsupported`](Lyte/Negotiation.lean) | Leaving out an optional key is the same as declaring it unsupported |
+| [`images_iff`](Lyte/Negotiation.lean) | Clipboard images are on only when both ends declared both keys 10 and 12 |
+| [`first_declaration_decides`](Lyte/Negotiation.lean) | Repeated, late, or changed declarations change nothing |
+| [`operative_in_bounds`](Lyte/Negotiation.lean) | No proposal moves the datagram size outside the floor and the agreed ceiling |
+| [`ctrl_finds_agreement`](Lyte/Negotiation.lean) | A gated CTRL message always finds its reader already agreed |
+| [`bulk_can_come_early`](Lyte/Negotiation.lean), [`bulk_after_agreement`](Lyte/Negotiation.lean) | Channel 8 can arrive before its reader has agreed, and is never refused after, so a reader must leave it unacknowledged until then |
+| [`send_rule_never_harsher`](Lyte/Negotiation.lean), [`slow_client_has_send_rule`](Lyte/Negotiation.lean) | A host may take key 17's silence rule from its own declaration: it never freezes earlier for it, and a client that has slowed its reports always has a host that uses it |
+
+### Session setup
+
+[`Setup.lean`](Lyte/Setup.lean) models the client's `ClientHandshakeInitiator` and the
+host's `HandshakeGate`, `HandshakeAcceptor`, and unconfirmed `Session`. First messages may
+be lost, delayed, repeated, altered, or replayed from any address.
+
+| Theorem | Says |
+|---|---|
+| [`confirmed_is_joined`](Lyte/Setup.lean) | The host commits only to a session that dial's own client has joined, never to a replay |
+| [`joined_is_real`](Lyte/Setup.lean) | A client joins only a session the host made for its own dial, and no two dials join the same one |
+| [`one_session_per_dial`](Lyte/Setup.lean) | Until the host has answered more than 1,024 dials, each gets one session at most |
+| [`confirmed_is_safe`](Lyte/Setup.lean) | No first message, old or new, touches a confirmed session |
+| [`repeat_same_answer`](Lyte/Setup.lean), [`resend_connects`](Lyte/Setup.lean) | A repeated first message gets the same answer, and one that gets through connects |
+| [`answer_outlives_dial`](Lyte/Setup.lean) | An answer lives at least 12 seconds past its dial's first send |
+| [`rested_gate_admits`](Lyte/Setup.lean), [`fresh_dial_connects`](Lyte/Setup.lean) | However a flood left the gate, once the client's budgets have rested a fresh dial is admitted, and one round trip connects it if no confirmed session is in the way |
+| [`work_is_bounded`](Lyte/Setup.lean) | Whatever arrives, and whatever the full memories have forgotten, key exchanges stay within the two budgets |
+| [`spent_cookie_refused`](Lyte/Setup.lean) | A cookie is admitted once, until 256 others have been |
+| [`quiet_client`](Lyte/Setup.lean) | A client answers at most one challenge for each first message it sends |
+
+Two things can go wrong. A delayed first message from an earlier dial can replace an
+answer its client has already joined
+([`delayed_dial_strands_the_next`](Lyte/Setup.lean)); that client is then
+[`stranded`](Lyte/Setup.lean) and must notice the silence and dial again. And a dial
+whose answer was replaced is refused for good
+([`displaced_dial_is_refused`](Lyte/Setup.lean)), so only a fresh dial connects.
+
 All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
@@ -100,19 +147,23 @@ All of them rest on Lean's three standard axioms only; the script fails otherwis
 - **The cryptography.** A sealed datagram opens under the one counter it was sealed
   at, and a forgery under none. Noise, ChaCha20-Poly1305, and CPace are not modeled.
 - **No rekeying.** Wire v1 never rekeys, so the previous-epoch key is left out.
+- **Setup's cryptography.** Only a dial's client can read an answer to it, only the two
+  ends hold a session's keys, and only the host can make a cookie that verifies. Pairing
+  is not modeled, nor is the host's list of paired clients.
+- **Setup's timing.** That a client notices silence, and that a dead confirmed session
+  closes, are left to the session's own clocks, which are not modeled here.
 - **Honest ends, for delivery.** Every accepted datagram comes from the peer, by
   `accepted_is_authentic`, and the peer runs this code. A message over the size
   limit, which `send` refuses, is not modeled.
-- **Only the ordered stream.** One-shot groups are not modeled. Neither is time in
-  reliable delivery: that a resend timer fires soon enough is tested, not proved.
+- **No time in reliable delivery.** That a resend timer fires soon enough is tested, not
+  proved. A one-shot group the receiver gives up is never delivered or acknowledged, and
+  its sender is not told.
 - **For freezing,** whole microseconds, and an answer that comes while its beacon is
   still among the 32 the host remembers: about 1.6 s while it probes.
 - **For paths,** that nobody guesses a random 64-bit token, and that a channel's
   sequence numbers in question lie within 32,767 of each other.
 - **For finding the host,** that the driver answers every scan and dial, and ports and
   identities are left out of the model.
-- **No time.** That a timer always fires soon enough is tested, not proved. A group
-  the receiver gives up is never delivered or acknowledged, and its sender is not told.
 - **One-shots sent by `sendOneShot(message:now:)`.** Ids a caller picks for itself are
   not modeled.
 - **The stream and one-shots apart.** Each is proved alone. That they do not disturb
@@ -122,4 +173,20 @@ All of them rest on Lean's three standard axioms only; the script fails otherwis
 
 ## Does the Swift agree?
 
-@@TAIL@@
+The proofs are about the models. Each trace generator runs the same definitions over
+long random runs, with loss, repeats, reordering, forgeries, and times on, just before,
+and just after each deadline, and writes down every result. A Swift test replays them
+through the real code.
+
+| Traces | Replayed by | Through | Lines |
+|---|---|---|---|
+| [`TransportCases`](TransportCases.lean) | [`LeanTransportTests`](../Wire/Tests/LyteWireTests/Crypto/Noise/LeanTransportTests.swift) | A pair of transports, with real encryption | 68,000 |
+| [`ArqCases`](ArqCases.lean) | [`LeanArqTests`](../Wire/Tests/LyteWireTests/Arq/LeanArqTests.swift) | A pair of endpoints, through the 16-bit wrap | 175,000 |
+| [`OneShotCases`](OneShotCases.lean) | [`LeanOneShotTests`](../Wire/Tests/LyteWireTests/Arq/LeanOneShotTests.swift) | A pair of endpoints, beside stream traffic, through the wrap of the ids | 350,000 |
+| [`NegotiationCases`](NegotiationCases.lean) | [`LeanNegotiationTests`](../Wire/Tests/LyteWireTests/Capabilities/LeanNegotiationTests.swift) | The codec and a pair of negotiators | 23,000 |
+| [`SetupCases`](SetupCases.lean) | [`LeanSetupTests`](../SystemTests/Tests/LyteClientHostTests/LeanSetupTests.swift) | Real clients, a real acceptor, and real sessions | 15,000 |
+| [`FreezeCases`](FreezeCases.lean) | [`LeanFreezeTests`](../Host/Tests/HostSessionTests/LeanFreezeTests.swift) | The session machine in both roles, and the host's lane | 58,000 |
+| [`PathCases`](PathCases.lean) | [`LeanPathTests`](../Host/Tests/HostSessionTests/LeanPathTests.swift) | The path validator | 36,000 |
+| [`RoamCases`](RoamCases.lean) | [`LeanRoamTests`](../Client/Tests/LyteClientCoreTests/LeanRoamTests.swift) | The roaming policy | 40,000 |
+
+That is strong evidence, not proof: they cover the runs they make.

@@ -197,6 +197,41 @@ final class ClipboardImageClientGateTests: XCTestCase {
                        "the echo must never return as new cargo")
     }
 
+    // MARK: Chan 8 overtaking the host's declaration
+
+    /// Chan 8 has no order against CTRL, so with the host's declaration
+    /// lost once, an image can arrive before this end has agreed. It must
+    /// go unacknowledged, not be consumed: the host's lane waits on a
+    /// verdict, and would refuse every later copy as busy.
+    func testGateAnImageAheadOfTheHostsDeclarationStillLands() throws {
+        let host = ImageHostStandIn(localCapabilities: imagesTier)
+        var config = LyteUdpSessionCoreConfig()
+        config.shareClipboard = true
+        config.shareClipboardImages = true
+        let harness = try Harness(host: host, coreConfig: config)
+        var t: UInt64 = 1_000
+        harness.clock.value = t
+        try harness.core.open(now: ClientTimestamp(microseconds: t))
+        XCTAssertFalse(try host.advance(nowMicros: t).isEmpty)  // lost
+        try harness.forwardToHost(nowMicros: t)
+        XCTAssertEqual(host.agreed?.clipboardImagesAgreed, true)
+
+        let image = makePayload(count: 9_000, seed: 0x0F08)
+        try host.shareImage(image, nowMicros: t)
+        for datagram in try host.advance(nowMicros: t)
+        where try Envelope.decode(datagram[...]).0.channel == .bulkTransfer {
+            harness.absorb(datagram, tMicros: t)
+        }
+        XCTAssertNil(harness.core.control.agreedCapabilities)
+
+        for _ in 0..<100 where host.channel.isSendActive {
+            t += 50_000
+            try harness.settle(t: &t)
+        }
+        XCTAssertFalse(host.channel.isSendActive, "the host's lane is free again")
+        XCTAssertEqual(harness.imageApplies.map(\.data), [image])
+    }
+
     // MARK: The consent tier gates both directions, live
 
     func testGateImagesRungOffMeansTypedDeclineAndNothingLeaves() throws {
