@@ -43,7 +43,7 @@ package struct ExtendedCounterTracker: Sendable {
     package private(set) var highest: UInt64?
     /// Bit i = (highest − i) already accepted. Bit 0 is always set.
     private(set) var window: UInt64 = 0
-    /// Stale or unopenable datagrams since the last accept — the
+    /// Datagrams refused since the last accept, for any reason — the
     /// "anchor may be lost" signal that enables forward resync.
     package private(set) var failuresSinceAccept = 0
 
@@ -91,7 +91,7 @@ package struct ExtendedCounterTracker: Sendable {
             .filter { $0 != ordinary }
     }
 
-    /// Records a stale or unopenable datagram (never moves the anchor).
+    /// Records a refused datagram (never moves the anchor).
     package mutating func noteFailure() {
         failuresSinceAccept &+= 1
     }
@@ -280,7 +280,10 @@ public struct NoiseTransport: Sendable {
                 extended: ordinary
             )
             extended = ordinary
-        } catch let error as NoiseError where error != .replayedSequence {
+        } catch let error as NoiseError {
+            // A seq that names a counter already accepted may be a real
+            // datagram one or more wraps ahead, so a replay verdict counts
+            // toward the resync and may be resynced like the others.
             guard tracker.needsResync,
                   let resynced = resyncOpen(
                       wirePayload: wirePayload, aad: aad, channel: channel,

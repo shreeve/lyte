@@ -47,7 +47,7 @@ def receive (t : Tracker) (d : Datagram) : Result × Tracker :=
   | none => resync t d .stale
   | some c =>
     match t.verdict c with
-    | .replayed => (.replayed, t)
+    | .replayed => resync t d .replayed
     | .stale => resync t d .stale
     | .fresh | .insideWindow =>
       if d.opens c then (.accepted c, t.accept c) else resync t d .unauthentic
@@ -115,7 +115,7 @@ theorem receive_cases {t : Tracker} {seen : List Nat} (d : Datagram)
         · simp at v
         · omega
     split
-    · exact .inr ⟨by simp, rfl, rfl⟩
+    · exact viaResync _ (by simp)
     · exact viaResync _ (by simp)
     · rename_i v
       split
@@ -199,12 +199,10 @@ theorem first_accepted {c : Nat} (small : c < 65536) :
   simp [receive, genuine, extend, verdict, Datagram.opens, this]
 
 /-- **Recovery.** After eight refusals in a row, a datagram the peer sent is
-accepted from up to 327,680 ahead of the newest, unless it lands in the last 64
-places of a wrap (`clear`). `recovery_gap` shows that exception is real. -/
+accepted from anywhere up to 327,680 ahead of the newest. -/
 theorem recovers {t : Tracker} {seen : List Nat} {h c : Nat}
     (r : t.Remembers seen) (hh : t.highest = some h) (tired : 8 ≤ t.failures)
-    (ahead : h < c) (reach : c ≤ h + 327680)
-    (clear : 0 < (c - h) % 65536 ∧ (c - h) % 65536 ≤ 65472) :
+    (ahead : h < c) (reach : c ≤ h + 327680) :
     receive t (genuine c) = (.accepted c, t.accept c) := by
   have new : c ∉ seen := by
     unfold Remembers at r
@@ -242,35 +240,40 @@ theorem recovers {t : Tracker} {seen : List Nat} {h c : Nat}
     · exact re _
     · rename_i x hx
       split
-      · rename_i v
-        have near := extend_some hh hx
-        simp only [genuine] at near
-        simp only [verdict, hh] at v
-        split at v
-        · simp at v
-        · split at v
-          · simp at v
-          · omega
+      · exact re _
       · exact re _
       · simp [wrong x hx, re]
       · simp [wrong x hx, re]
 
-/-- **The gap in recovery.** A real datagram exactly one wrap past the newest is
-refused as a replay however many refusals came before it, because its low 16 bits
-name the newest counter. The refusal is not counted, so it does not bring recovery
-closer either. The 63 places before it behave the same way wherever the matching
-counter was accepted. -/
-theorem recovery_gap {t : Tracker} {seen : List Nat} {h : Nat}
-    (r : t.Remembers seen) (hh : t.highest = some h) :
-    receive t (genuine (h + 65536)) = (.replayed, t) := by
-  have e : t.extend (genuine (h + 65536)).seq = some h := by
-    have := extend_eq (c := h) hh (by omega) (by omega)
-    simpa [genuine] using this
-  have v : t.verdict h = .replayed := by
-    unfold Remembers at r
-    rw [hh] at r
-    have := (r.2.2 0 (by omega)).2 ⟨by omega, r.1⟩
-    simp [verdict, hh, this]
-  simp [receive, e, v]
+/-- Every refusal counts, whatever its reason, so eight in a row always bring
+`recovers` into force. -/
+theorem refusal_counts {t : Tracker} (d : Datagram)
+    (no : ∀ c, (receive t d).1 ≠ .accepted c) :
+    (receive t d).2.failures = t.failures + 1 := by
+  have viaResync : ∀ why : Result, (∀ c, (resync t d why).1 ≠ .accepted c) →
+      (resync t d why).2.failures = t.failures + 1 := by
+    intro why no
+    unfold resync at no ⊢
+    split
+    · split
+      · rename_i many _ c found
+        simp only [many, ite_true, found] at no
+        exact absurd rfl (no c)
+      · rfl
+    · rfl
+  revert no
+  unfold receive
+  split
+  · exact viaResync _
+  · rename_i c _
+    split
+    · exact viaResync _
+    · exact viaResync _
+    · split
+      · intro no; exact absurd rfl (no c)
+      · exact viaResync _
+    · split
+      · intro no; exact absurd rfl (no c)
+      · exact viaResync _
 
 end Lyte

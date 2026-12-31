@@ -8,7 +8,7 @@ import Lyte
 #print axioms Lyte.genuine_accepted
 #print axioms Lyte.first_accepted
 #print axioms Lyte.recovers
-#print axioms Lyte.recovery_gap
+#print axioms Lyte.refusal_counts
 #print axioms Lyte.send_iff
 #print axioms Lyte.no_nonce_reuse
 #print axioms Lyte.Tracker.distance_eq_toInt

@@ -18,8 +18,8 @@ Scripts/CI/test-lean.sh    # proofs, then Swift against the model
 | [`accepted_is_authentic`](Lyte/Receive.lean) | A datagram is accepted only at the counter the peer sealed it at |
 | [`forgery_changes_nothing`](Lyte/Receive.lean) | A forgery is refused and never moves the window |
 | [`genuine_accepted`](Lyte/Receive.lean), [`first_accepted`](Lyte/Receive.lean) | A real datagram is accepted on first arrival from 63 behind the newest to 32,767 ahead; a channel's first arrival is accepted if it is one of the first 65,536 sent |
-| [`recovers`](Lyte/Receive.lean) | After eight refusals in a row, a real datagram is accepted from up to 327,680 ahead, except in the last 64 places of a wrap |
-| [`recovery_gap`](Lyte/Receive.lean) | That exception is real: one full wrap ahead is always refused as a replay |
+| [`recovers`](Lyte/Receive.lean) | After eight refusals in a row, a real datagram is accepted from anywhere up to 327,680 ahead |
+| [`refusal_counts`](Lyte/Receive.lean) | Every refusal counts toward those eight, whatever its reason |
 | [`send_iff`](Lyte/Send.lean) | `seal` works exactly when `seq` is 1 to 32,767 ahead of the last one |
 | [`no_nonce_reuse`](Lyte/Send.lean) | Whatever callers ask for, on any mix of channels, no nonce repeats under one key |
 
