@@ -6,8 +6,9 @@
 // ordered stream (CTRL, feature channels); each non-zero one-shot group
 // (ascending ids) carries one message and retransmits independently, so
 // a lost one-shot never delays the next. A one-shot is acknowledged in
-// full only if it was delivered. Ids come around again, so a receiver
-// forgets a closed one-shot half the id space later.
+// full only if it was delivered. Ids come around again: a sender never
+// runs `ArqBounds.maxOneShotGroupSpan` ahead of its oldest unacknowledged
+// one-shot, and a receiver forgets a closed one half the id space later.
 //
 // Time is the injected `now`; `poll` returns datagram payloads for the
 // shell to wrap in envelopes (a fresh channel seq each — see
@@ -235,7 +236,9 @@ public enum ArqSendError: Error, Equatable, Sendable {
     /// would collide with the receiver's dedupe state.
     case oneShotGroupNotAscending(ArqGroupId)
     /// The group already holds `ArqBounds.maxQueuedSegmentsPerGroup`
-    /// unacknowledged segments — backpressure; retry after ACKs drain it.
+    /// unacknowledged segments, or a one-shot's id would be
+    /// `ArqBounds.maxOneShotGroupSpan` past the oldest unacknowledged one
+    /// — backpressure; retry after ACKs drain it.
     case queueFull
 }
 
@@ -505,7 +508,9 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
     }
 
     /// Queues a one-shot group's single message. Group ids are caller-
-    /// allocated, non-zero, serially ascending per endpoint.
+    /// allocated, non-zero, serially ascending per endpoint. Ids that
+    /// skip must not come around to one already used: the receiver
+    /// forgets a closed id only as the ids half the space later close.
     public mutating func sendOneShot(
         message: [UInt8], group: ArqGroupId, now: Instant
     ) throws {
@@ -518,6 +523,11 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
                 throw ArqSendError.oneShotGroupNotAscending(group)
             }
         }
+        let outrun = sendGroups.keys.contains {
+            ArqGroupId(rawValue: $0).isOneShot
+                && group.rawValue &- $0 >= ArqBounds.maxOneShotGroupSpan
+        }
+        guard !outrun else { throw ArqSendError.queueFull }
         try enqueue(message: message, group: group)
         highestOneShotSent = group.rawValue
     }

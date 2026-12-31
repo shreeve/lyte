@@ -128,6 +128,12 @@ public enum ArqBounds {
     /// touches the serial half-space).
     public static let maxQueuedSegmentsPerGroup =
         32_768 - maxReceiveWindowSegments
+    /// One-shot ids a sender may have in play: `sendOneShot` pushes back
+    /// with `ArqSendError.queueFull` rather than allocate one this far
+    /// past its oldest unacknowledged one. Ids are 16 bits and come
+    /// around again. This bound and the transport's replay window keep a
+    /// late segment or ACK from naming a newer message with the same id.
+    public static let maxOneShotGroupSpan = 8_192
 }
 
 /// One data segment: one slice of one message in one group.

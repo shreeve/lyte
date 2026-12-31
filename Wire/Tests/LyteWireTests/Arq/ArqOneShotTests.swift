@@ -3,7 +3,8 @@ import LyteWire
 import LyteWireTestKit
 
 /// One-shot groups far apart in id: what the receiver remembers of a
-/// closed group.
+/// closed group, and how far a sender may run ahead of its oldest
+/// unacknowledged one. `lean/Lyte/OneShot.lean` proves the same rules.
 final class ArqOneShotTests: XCTestCase {
     typealias Endpoint = ArqEndpoint<HostClock>
 
@@ -96,6 +97,29 @@ final class ArqOneShotTests: XCTestCase {
             &a, &b, group: group, from: 1_001)
         XCTAssertEqual(delivered, [:])
         XCTAssertFalse(acknowledged, "acknowledged but never delivered")
+    }
+
+    /// Ids come around again, so a sender waits rather than run far ahead
+    /// of its oldest unacknowledged one-shot: an id never names two
+    /// messages at once.
+    func testAnUnacknowledgedOneShotHoldsBackFarLaterIds() throws {
+        var a = Endpoint(channel: .ctrl)
+        var b = Endpoint(channel: .ctrl)
+        let oldest = try a.sendOneShot(message: [0x30, 1], now: at(0))
+        let ahead = UInt16(ArqBounds.maxOneShotGroupSpan)
+        let last = ArqGroupId(rawValue: oldest.rawValue + ahead - 1)
+        let tooFar = ArqGroupId(rawValue: oldest.rawValue + ahead)
+        try a.sendOneShot(message: [0x30, 2], group: last, now: at(0))
+        XCTAssertThrowsError(
+            try a.sendOneShot(message: [0x30, 3], now: at(0))
+        ) { XCTAssertEqual($0 as? ArqSendError, .queueFull) }
+        XCTAssertEqual(a.nextOneShotGroup, tooFar)
+
+        let (delivered, acknowledged) = settle(&a, &b, group: oldest, from: 1)
+        XCTAssertTrue(acknowledged)
+        XCTAssertEqual(delivered, [oldest: [0x30, 1], last: [0x30, 2]])
+        XCTAssertEqual(
+            try a.sendOneShot(message: [0x30, 3], now: at(2)), tooFar)
     }
 
     /// Every id is used twice over: each message is delivered once, and

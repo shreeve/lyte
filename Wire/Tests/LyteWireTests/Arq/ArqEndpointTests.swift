@@ -195,11 +195,15 @@ final class ArqEndpointTests: XCTestCase {
         XCTAssertEqual(
             try a.sendOneShot(message: [2], now: at(0)), ArqGroupId(rawValue: 2)
         )
+        // Far-apart ids wait for the ones before them.
+        var b = Endpoint(channel: .videoIdle)
         for id: UInt16 in [0x7000, 0xE000, 0xFFFF] {
+            a.exchange(with: &b, now: at(0))
             try a.sendOneShot(
                 message: [3], group: ArqGroupId(rawValue: id), now: at(0)
             )
         }
+        a.exchange(with: &b, now: at(0))
         XCTAssertThrowsError(try a.sendOneShot(message: [], now: at(0)))
         XCTAssertEqual(a.nextOneShotGroup, ArqGroupId(rawValue: 1))
         XCTAssertEqual(
