@@ -38,6 +38,22 @@ public indirect enum CborValue: Hashable, Sendable {
     case map([CborMapEntry])
     case bool(Bool)
     case null
+
+    /// Equal values have equal encodings. Text compares by its bytes:
+    /// `String` equality also matches canonically equivalent spellings.
+    public static func == (a: CborValue, b: CborValue) -> Bool {
+        switch (a, b) {
+        case (.unsigned(let x), .unsigned(let y)): x == y
+        case (.negative(let x), .negative(let y)): x == y
+        case (.bytes(let x), .bytes(let y)): x == y
+        case (.text(let x), .text(let y)): x.utf8.elementsEqual(y.utf8)
+        case (.array(let x), .array(let y)): x == y
+        case (.map(let x), .map(let y)): x == y
+        case (.bool(let x), .bool(let y)): x == y
+        case (.null, .null): true
+        default: false
+        }
+    }
 }
 
 /// One map entry — a struct rather than a tuple so maps are Hashable.
