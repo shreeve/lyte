@@ -137,6 +137,13 @@ public final class HostSessionHarness {
         return events
     }
 
+    /// Drops the session and what it had not delivered, as the shell does
+    /// when one ends or its answer is abandoned; the acceptor lives on.
+    public func discardSession() {
+        outbox.datagrams.removeSubrange(forwarded...)
+        currentSession = nil
+    }
+
     /// The session's timers at virtual µs `t`, then a pump.
     @discardableResult
     public func advance(to t: UInt64) -> [SessionEvent] {
