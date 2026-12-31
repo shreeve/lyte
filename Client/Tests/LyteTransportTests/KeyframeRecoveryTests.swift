@@ -67,4 +67,43 @@ final class KeyframeRecoveryTests: XCTestCase {
         XCTAssertTrue(core.idrStats.recoveryOutstanding)
         XCTAssertEqual(core.idrStats.requestsSent, 1)
     }
+
+    // MARK: - Damage in order
+
+    /// Skipped frames are reported after the frames before them reach the
+    /// sink. Reported early, the keyframe ahead of the damage would look
+    /// like the answer to it.
+    func testSkippedFramesAreReportedInFrameOrder() throws {
+        let log = Locked<[String]>([])
+        let blocked = DispatchSemaphore(value: 0)
+        let done = expectation(description: "the last frame is delivered")
+        let pipeline = LyteVideoPipeline(
+            asynchronousSampleBuild: true,
+            nowNanoseconds: { 0 },
+            sink: HeadlessVideoSink { _, unit in
+                let frame = unit.frameNumber.rawValue
+                if frame == 0 { blocked.wait() }
+                log.append("frame \(frame)")
+                if frame == 6 { done.fulfill() }
+            },
+            onRepairSignal: { signal, _ in
+                if case .framesGone(let from, _) = signal {
+                    log.append("gone \(from.rawValue)")
+                }
+            })
+        // Frames 1, 3, and 5 never arrive; frame 2 is the keyframe.
+        let sent = try shards(of: [0, 2, 4, 6], idr: [0, 2])
+        for shard in sent.joined() {
+            pipeline.ingest(
+                envelope: shard.envelope, payload: shard.payload,
+                now: Self.now)
+        }
+        pipeline.tick(now: Self.now.advanced(byMicroseconds: 250_000))
+        blocked.signal()
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(log.all, [
+            "frame 0", "gone 1", "frame 2", "gone 3", "frame 4",
+            "gone 5", "frame 6",
+        ])
+    }
 }

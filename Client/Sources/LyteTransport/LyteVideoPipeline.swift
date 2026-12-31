@@ -347,7 +347,16 @@ public final class LyteVideoPipeline: @unchecked Sendable {
             case .fecImpossible(let frame, let lost, let parity):
                 onFecImpossible?(frame, lost, parity)
             case .repairSignal(let signal, let now):
-                onRepairSignal?(signal, now)
+                // Lost frames are reported behind the samples before them:
+                // reported early, a keyframe still being built ahead of
+                // the loss would pass for the answer to it.
+                if asynchronousSampleBuild, case .framesGone = signal {
+                    sampleQueue.async { [self] in
+                        onRepairSignal?(signal, now)
+                    }
+                } else {
+                    onRepairSignal?(signal, now)
+                }
             }
         }
     }
