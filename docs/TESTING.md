@@ -214,6 +214,10 @@ session:
 6. Runs `lyte-netio-check` and `lyte-pace-check`.
 7. Verifies the protected-state fingerprint is unchanged.
 
+Every build and test run goes through pup's shared CPU pool as the Ripsaw job
+`lyte:pup-gate`, an hour at most each, and is cancelled if the gate goes away.
+The gate loads the machine, so run it when nobody is streaming from pup.
+
 The pup gate never deploys or restarts the standing service. SystemTests
 composes the macOS client and is not built on pup.
 

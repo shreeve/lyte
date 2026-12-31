@@ -69,6 +69,8 @@ fail() {
 
 # descendants PID: every live process below PID. SwiftPM starts test
 # runners in their own process group, so a group signal would miss them.
+# A pooled command is not below PID, but ripsaw cancels it when its client,
+# which is, goes away.
 descendants() {
     local child
     for child in $(pgrep -P "$1"); do
@@ -132,6 +134,12 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 trap 'exit 141' PIPE
 
+# pooled COMMAND...: runs COMMAND in pup's shared CPU pool, as every heavy
+# job on pup must (the machine's rules are in docs/OPERATIONS.md).
+pooled() {
+    ripsaw run -j lyte:pup-gate -t 60m -- "$@"
+}
+
 # run_package_tests PACKAGE: resolve and test PACKAGE, cleaning its build
 # state first when its build graph changed.
 run_package_tests() {
@@ -144,7 +152,7 @@ run_package_tests() {
         (cd "$path" && swift package clean)
     fi
     (cd "$path" && swift package resolve)
-    (cd "$path" && swift test -Xswiftc -warnings-as-errors)
+    (cd "$path" && pooled swift test -Xswiftc -warnings-as-errors)
     [[ -z "$changed" ]] \
         || lyte_record_build_graph "$gate_root" "$package" "$changed"
 }
@@ -155,6 +163,7 @@ main() {
     command -v findmnt >/dev/null 2>&1 \
         || fail "findmnt is required for deletion safety"
     command -v flock >/dev/null 2>&1 || fail "flock is required to lock the mirror"
+    command -v ripsaw >/dev/null 2>&1 || fail "ripsaw is required to run the builds"
     # The baseline precedes every write in the namespace, the lock included.
     before_state="$(lyte_protected_state_fingerprint)" \
         || fail "cannot fingerprint protected host state"
@@ -198,7 +207,7 @@ run_gate() {
     # seeded ARQ simulation. Wire tests use only the public API, so a
     # release build needs no -enable-testing.
     echo "==> Wire tests, release, 25,000 ARQ trials"
-    (cd "$gate_root/Wire" && LYTE_ARQ_TRIALS=25000 swift test -c release \
+    (cd "$gate_root/Wire" && LYTE_ARQ_TRIALS=25000 pooled swift test -c release \
         -Xswiftc -warnings-as-errors)
     # Off macOS the Client manifest keeps only its IO-free policy targets.
     run_package_tests Client
@@ -206,11 +215,11 @@ run_gate() {
     run_package_tests Browser
 
     echo "==> plain Host build"
-    (cd "$gate_root/Host" && swift build -Xswiftc -warnings-as-errors)
+    (cd "$gate_root/Host" && pooled swift build -Xswiftc -warnings-as-errors)
 
     echo "==> release Host build"
     (cd "$gate_root/Host" \
-        && swift build -c release -Xswiftc -warnings-as-errors)
+        && pooled swift build -c release -Xswiftc -warnings-as-errors)
 
     local host_binary="$gate_root/Host/.build/release/lyte-host"
     local audio_check_binary="$gate_root/Host/.build/release/lyte-audio-check"

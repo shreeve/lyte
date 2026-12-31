@@ -75,6 +75,10 @@ that can reach the reference host.
 
 ## Build on pup
 
+pup is shared. Every build, suite and gate there runs through its CPU pool,
+`ripsaw run -j PROJECT:JOB -t LIMIT -- COMMAND`, never as a plain process over
+ssh. The pup gate does this itself.
+
 The Host manifest references `../Wire` and `../Common`, so the three
 packages are synced as siblings:
 
