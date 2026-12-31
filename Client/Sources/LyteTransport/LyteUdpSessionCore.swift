@@ -644,9 +644,13 @@ public final class LyteUdpSessionCore: @unchecked Sendable {
             input.noteVideoShard(envelope: envelope)
             pipeline.ingest(envelope: envelope, payload: payload, now: now)
         } else if envelope.channel == .bulkTransfer {
-            // Chan 8 is wholly ARQ.
-            _ = bulkReliable.handleCtrlDatagram(
-                envelope: envelope, payload: payload, now: now)
+            // Chan 8 is wholly ARQ, and has no order against CTRL: what
+            // overtakes the host's declaration goes unacknowledged, so the
+            // host resends it once this end has agreed.
+            if agreedCapabilities != nil {
+                _ = bulkReliable.handleCtrlDatagram(
+                    envelope: envelope, payload: payload, now: now)
+            }
         } else if envelope.channel == .audio {
             // Audio flows in every non-closed state, so the first audio
             // datagram tightens the blackout detector.
