@@ -4,7 +4,7 @@ import LyteWireTestKit
 
 // ArqEndpoint window, ACK-shape, and bounded-memory behaviors: the
 // properties that only show up past one bitmap byte, past one receive
-// window, or past one tombstone FIFO. Each test drives the endpoints by
+// window, or past many closed groups. Each test drives the endpoints by
 // hand at the frame level so a regression names the mechanism.
 
 final class ArqWindowTests: XCTestCase {
@@ -188,16 +188,16 @@ final class ArqWindowTests: XCTestCase {
         XCTAssertLessThan(large / small, 8.0, "\(small) → \(large)")
     }
 
-    // MARK: One-shot tombstones
+    // MARK: Closed one-shots
 
-    /// A late retransmit of a one-shot group whose tombstone was evicted
-    /// is still closed: it re-ACKs and never delivers a second time.
-    func testEvictedOneShotNeverDeliversTwice() throws {
+    /// A late retransmit of a one-shot group closed long ago is still
+    /// closed: it re-ACKs and never delivers a second time.
+    func testLongClosedOneShotNeverDeliversTwice() throws {
         var a = Endpoint(channel: .videoIdle)
         var b = Endpoint(channel: .videoIdle)
-        let tombstones = b.config.maxClosedGroupTombstones
+        let later = 257
         var firstSegment: [UInt8] = []
-        for id in 1...(tombstones + 2) {
+        for id in 1...(later + 1) {
             let group = ArqGroupId(rawValue: UInt16(id))
             try a.sendOneShot(message: [0x30, UInt8(id & 0xFF)], group: group, now: at(0))
             let datagrams = a.poll(now: at(0)).datagrams

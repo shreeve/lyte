@@ -5,9 +5,9 @@
 // order, per group — exactly once on the ordered stream. Group 0 is the
 // ordered stream (CTRL, feature channels); each non-zero one-shot group
 // (ascending ids) carries one message and retransmits independently, so
-// a lost one-shot never delays the next. Past the tombstone horizon a
-// one-shot id at or behind the eviction watermark reads as closed and is
-// acknowledged without delivery (`maxClosedGroupTombstones`).
+// a lost one-shot never delays the next. A one-shot is acknowledged in
+// full only if it was delivered. Ids come around again, so a receiver
+// forgets a closed one-shot half the id space later.
 //
 // Time is the injected `now`; `poll` returns datagram payloads for the
 // shell to wrap in envelopes (a fresh channel seq each — see
@@ -78,12 +78,6 @@ public struct ArqConfig: Hashable, Sendable {
     /// Simultaneously open receive groups — protection against hostile
     /// group spray.
     public var maxActiveReceiveGroups: Int
-    /// Closed one-shot receive groups remembered exactly for late-
-    /// retransmit dedupe and re-ACK. Past this many, closure is
-    /// remembered as a serial watermark: a one-shot id at or behind the
-    /// highest evicted id is treated as closed (re-ACKed, never
-    /// delivered), which keeps delivery at-most-once in bounded memory.
-    public var maxClosedGroupTombstones: Int
     /// Absolute lifetime for incomplete one-shot receive groups. This keeps
     /// a retransmitting abandoned sender from pinning the admission table.
     public var receiveGroupLifetimeMicroseconds: Int64
@@ -119,7 +113,6 @@ public struct ArqConfig: Hashable, Sendable {
             WireBudget.maxPlaintextShardByteCount,
         maxMessageByteCount: Int = 262_144,
         maxActiveReceiveGroups: Int = 64,
-        maxClosedGroupTombstones: Int = 256,
         receiveGroupLifetimeMicroseconds: Int64 = 30_000_000,
         maxOneShotReceiveByteCount: Int = 1_048_576,
         initialSegmentSeq: UInt16 = 0
@@ -143,7 +136,6 @@ public struct ArqConfig: Hashable, Sendable {
         self.maxSegmentBodyByteCount = maxSegmentBodyByteCount
         self.maxMessageByteCount = maxMessageByteCount
         self.maxActiveReceiveGroups = maxActiveReceiveGroups
-        self.maxClosedGroupTombstones = maxClosedGroupTombstones
         self.receiveGroupLifetimeMicroseconds = max(
             receiveGroupLifetimeMicroseconds, 1
         )
@@ -454,13 +446,9 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
     /// Closed one-shot groups (delivered, poisoned or expired): id →
     /// final cumulative, for re-ACK. A given-up group stays closed, so a
     /// late retransmit never reopens it and gets its tail bitmap-ACKed
-    /// while the head it already acknowledged is gone.
+    /// while the head it already acknowledged is gone. Never holds both
+    /// an id and the one half the space away, so at most 32,768 entries.
     private var closedRecvGroups: [UInt16: UInt16] = [:]
-    private var closedRecvOrder: [UInt16] = []
-    private var closedRecvOrderHead = 0
-    /// Serially highest one-shot id whose tombstone was evicted; ids at
-    /// or behind it are closed (see `maxClosedGroupTombstones`).
-    private var evictedThrough: UInt16?
     /// Groups owed an ACK at the next poll.
     private var ackNeeded: Set<UInt16> = []
     /// One-shot receive groups open at once: each reserves
@@ -592,26 +580,12 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
         ingest(payload: payload[...], now: now)
     }
 
-    private func isClosedOneShot(_ group: ArqGroupId) -> Bool {
-        let gid = group.rawValue
-        if closedRecvGroups[gid] != nil { return true }
-        guard group.isOneShot, recvGroups[gid] == nil,
-              let evictedThrough
-        else { return false }
-        return Int16(bitPattern: gid &- evictedThrough) <= 0
-    }
-
     private mutating func ingestSegment(
         _ segment: ArqSegment, now: Instant, into events: inout [ArqEvent]
     ) {
         let gid = segment.group.rawValue
 
-        if isClosedOneShot(segment.group) {
-            if closedRecvGroups[gid] == nil {
-                // Evicted tombstone: the whole message was delivered, so
-                // this segment and everything before it was received.
-                rememberClosed(gid, cumulative: segment.seq.rawValue)
-            }
+        if closedRecvGroups[gid] != nil {
             ackNeeded.insert(gid)
             events.append(.ignored(
                 .segmentOnClosedGroup(segment.group, segment.seq)
@@ -753,36 +727,14 @@ public struct ArqEndpoint<ClockDomain>: Sendable {
 
     /// Closes an open one-shot receive group, delivered or given up:
     /// its reservation is released and the cumulative it reached is
-    /// remembered for re-ACK.
+    /// remembered for re-ACK. The ids half the space away are forgotten
+    /// before they come around again: two of them, because the wrap skips
+    /// 0, so each id is some other's.
     private mutating func closeRecvGroup(_ gid: UInt16) {
         let state = recvGroups.removeValue(forKey: gid)!
-        rememberClosed(gid, cumulative: state.cumulative)
-    }
-
-    private mutating func rememberClosed(_ gid: UInt16, cumulative: UInt16) {
-        if let existing = closedRecvGroups[gid] {
-            if Int16(bitPattern: cumulative &- existing) > 0 {
-                closedRecvGroups[gid] = cumulative
-            }
-            return
-        }
-        closedRecvGroups[gid] = cumulative
-        closedRecvOrder.append(gid)
-        while closedRecvOrder.count - closedRecvOrderHead
-            > config.maxClosedGroupTombstones {
-            let evicted = closedRecvOrder[closedRecvOrderHead]
-            closedRecvOrderHead += 1
-            closedRecvGroups.removeValue(forKey: evicted)
-            if evictedThrough.map({ Int16(bitPattern: evicted &- $0) > 0 })
-                ?? true {
-                evictedThrough = evicted
-            }
-        }
-        if closedRecvOrderHead >= 64,
-           closedRecvOrderHead * 2 >= closedRecvOrder.count {
-            closedRecvOrder.removeFirst(closedRecvOrderHead)
-            closedRecvOrderHead = 0
-        }
+        closedRecvGroups[gid] = state.cumulative
+        closedRecvGroups.removeValue(forKey: gid &+ 0x8000)
+        closedRecvGroups.removeValue(forKey: gid &+ 0x8001)
     }
 
     private mutating func ingestAck(
