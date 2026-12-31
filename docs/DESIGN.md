@@ -67,6 +67,7 @@ Known signatures worth preserving for that future work:
 | Symptom | Likely cause | Possible response |
 |---|---|---|
 | client gateway spikes while AWDL is active | shared Apple radio airtime | helper-managed AWDL posture |
+| host gateway spikes every 5 minutes, several seconds each | the host's location service scanning Wi-Fi | [turn it off or use Ethernet](OPERATIONS.md#a-stream-that-hiccups-on-a-rhythm) |
 | host gateway spikes with power save enabled | host Wi-Fi power saving | disable power saving or recommend Ethernet |
 | both endpoints share one wireless channel | double airtime | reduce rate or recommend wiring one endpoint |
 | host transmit rate trails receive rate | uplink retries or placement | reduce rate and surface placement guidance |

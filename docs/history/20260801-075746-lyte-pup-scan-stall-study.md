@@ -1,6 +1,6 @@
 # The 10-second stall — it is not AWDL, and it is not the Mac
 
-> **Status:** Historical — current truth: [OPERATIONS.md](../OPERATIONS.md).
+> **Status:** Historical; the verdict below was overturned by the first addendum: the router's 6 GHz radio went silent, pup was not scanning. Current truth: [OPERATIONS.md](../OPERATIONS.md#a-stream-that-hiccups-on-a-rhythm).
 
 **Date:** 2026-08-01 (measurements 11:47 UTC benchmark + 13:00–13:30 UTC live
 probes) · **Machines:** M5 MacBook Pro (client, 10.0.0.235, now on 5 GHz
