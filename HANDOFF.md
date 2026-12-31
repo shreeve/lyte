@@ -19,7 +19,8 @@ then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 - `ssh pup` reaches the Wi-Fi host at `10.0.0.249`. Avahi uses IPv4.
   `lyte-host.service` listens on UDP 41151. The installed link points to
-  `/usr/local/lib/lyte/versions/578219f1366f/lyte-host`. Keep the service,
+  `/usr/local/lib/lyte/versions/5deb1645ba39/lyte-host` (`4a3ca5e7`); the
+  previous version is `578219f1366f`. Keep the service,
   `/etc/lyte/host.conf` and identity untouched. See [operations](docs/OPERATIONS.md).
 - Janus 1.19.0 runs as user service `janus.service`. The site in
   `~/.config/janus/sites/lyte.caddy` serves `~/lyte-www` at `https://lyte.local/`
@@ -29,8 +30,8 @@ then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 ## Next work
 
-1. When the owner picks a time, install #264–#268 on pup and the Mac and move to
-   Ethernet. Keep [pup's location service off](docs/OPERATIONS.md#pups-location-service-stays-off).
+1. Watch the first live sessions on #263–#271 for freezes, then move pup to
+   Ethernet once it is plugged in. The matching Mac build is `.build/Lyte.app`. Keep [pup's location service off](docs/OPERATIONS.md#pups-location-service-stays-off).
 2. [Browser](TODO.md#browser). Start with an isolated reconnect test for
    the viewer. Cover fresh identity and paired-only admission before
    changing storage. See [viewer](docs/BROWSER.md#viewer) and [host pairing](TODO.md#security-and-pairing).
