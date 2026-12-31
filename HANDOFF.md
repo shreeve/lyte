@@ -1,8 +1,7 @@
 # Lyte handoff
 
-Reference snapshot, 2026-12-30. Start on `main`. Read [AGENTS.md](AGENTS.md),
-check `git status -sb`, then use the [catalog](docs/README.md) for the
-current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
+Reference snapshot, 2026-12-31. Start on `main`. Read [AGENTS.md](AGENTS.md),
+then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 ## Release and checks
 
@@ -10,9 +9,8 @@ current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
   publishes releases with the script Lyte shares with the owner's other Mac
   apps ([release guide](docs/RELEASING.md)). A push to `main` that changes
   `website/dist` deploys the [website](website/README.md).
-- Interactive development builds now start Sparkle. Diagnostics omit both
-  updater keys. Local builds use `.build/Lyte.app`. Quit any installed
-  copy before launching one.
+- Local builds use `.build/Lyte.app` and start Sparkle; diagnostic builds
+  skip it. Quit any installed copy before launching one.
 - Run `Scripts/CI/test-all-macos.sh` and `Scripts/CI/test-all-pup.sh` before
   landing. The separate [Chrome smoke](docs/TESTING.md#browser-smoke--browserscriptssmoke-chromesh)
   uses OpenSSL 3. Live runs require approval under [safety](AGENTS.md#safety).
@@ -31,10 +29,12 @@ current contract. [Testing](docs/TESTING.md) lists prerequisites and gates.
 
 ## Next work
 
-1. [Browser](TODO.md#browser). Start with an isolated reconnect test for
+1. When the owner picks a time, install #264–#268 on pup and the Mac and move to
+   Ethernet. Keep [pup's location service off](docs/OPERATIONS.md#pups-location-service-stays-off).
+2. [Browser](TODO.md#browser). Start with an isolated reconnect test for
    the viewer. Cover fresh identity and paired-only admission before
    changing storage. See [viewer](docs/BROWSER.md#viewer) and [host pairing](TODO.md#security-and-pairing).
-2. Owner decisions include mandatory pairing before 1.0, sudo on pup,
+3. Owner decisions include mandatory pairing before 1.0, sudo on pup,
    its seconds clock and single-shard parity ([TODO](TODO.md#product)).
-3. [Remote access](docs/REMOTE-ACCESS.md) is a proposal awaiting review.
+4. [Remote access](docs/REMOTE-ACCESS.md) is a proposal awaiting review.
    There is no managed service or dynamic Janus route API today.
