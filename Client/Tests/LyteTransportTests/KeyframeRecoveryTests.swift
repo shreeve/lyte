@@ -7,7 +7,7 @@ import XCTest
 
 /// The picture never stays broken with nobody asking for a keyframe, and
 /// no inter frame reaches the renderer without the frame before it.
-/// `lean/Lyte/Repair.lean` proves both of the rules pinned here.
+/// `lean/Lyte/Keyframe.lean` proves both of the rules pinned here.
 final class KeyframeRecoveryTests: XCTestCase {
     private static let now = ClientTimestamp(microseconds: 5_000_000)
     private var corpus: [[UInt8]] = []

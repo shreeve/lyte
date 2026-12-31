@@ -3,3 +3,7 @@ import Lyte.Receive
 import Lyte.Send
 import Lyte.Stream
 import Lyte.Reliable
+import Lyte.Geometry
+import Lyte.Assembly
+import Lyte.Repair
+import Lyte.Keyframe

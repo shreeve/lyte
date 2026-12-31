@@ -1,8 +1,8 @@
 #!/bin/bash
 # Checks the Lean models in lean/ and holds the Swift to them: builds every
 # proof, re-checks the compiled proofs with leanchecker, then replays the
-# models' traces through the real NoiseTransport and ArqEndpoint. Needs elan
-# (Lean's toolchain manager); the version is lean/lean-toolchain.
+# models' traces through the real Swift. Needs elan (Lean's toolchain manager);
+# the version is lean/lean-toolchain.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -23,11 +23,14 @@ if grep -qE 'sorryAx|ofReduceBool|trustCompiler' "$work/axioms"; then
 fi
 
 echo "==> Swift against the model"
-# compare MODEL VARIABLE SUITE: writes the model's traces and replays them.
+# compare MODEL VARIABLE SUITE [PACKAGE]: writes the model's traces and replays
+# them in PACKAGE's tests (Wire's unless named).
 compare() {
+    local package="${4:-Wire}"
     (cd lean && lake env lean --run "$1.lean") > "$work/$1"
     [[ -s "$work/$1" ]] || fail "$1 wrote no traces"
-    env "$2=$work/$1" swift test --package-path Wire --scratch-path Wire/.build \
+    env "$2=$work/$1" swift test --package-path "$package" \
+        --scratch-path "$package/.build" \
         -Xswiftc -warnings-as-errors --filter "$3" \
         > "$work/swift.log" 2>&1 \
         || { tail -40 "$work/swift.log"; fail "Swift differs from $1"; }
@@ -37,5 +40,9 @@ compare() {
 }
 compare TransportCases LYTE_LEAN_TRANSPORT_CASES LeanTransportTests
 compare ArqCases LYTE_LEAN_ARQ_CASES LeanArqTests
+compare GeometryCases LYTE_LEAN_GEOMETRY_CASES LeanGeometryTests
+compare AssemblyCases LYTE_LEAN_ASSEMBLY_CASES LeanAssemblyTests
+compare RepairCases LYTE_LEAN_REPAIR_CASES LeanRepairTests Client
+compare KeyframeCases LYTE_LEAN_KEYFRAME_CASES LeanKeyframeTests Client
 
 echo "Lean gate PASSED"
