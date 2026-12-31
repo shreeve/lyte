@@ -31,6 +31,11 @@ Sparkle shows in the update window (docs/RELEASING.md).
   asked the host for a fresh one. Lyte asks at once. The browser viewer
   does too.
 
+- **The picture recovers from lost frames in one step.** Frames that
+  arrived close behind a recovery keyframe were thrown away, so the frames
+  after them could show damage or freeze until Lyte asked for a second
+  keyframe.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a

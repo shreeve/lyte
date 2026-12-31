@@ -68,6 +68,60 @@ final class KeyframeRecoveryTests: XCTestCase {
         XCTAssertEqual(core.idrStats.requestsSent, 1)
     }
 
+    // MARK: - The frames behind a recovery keyframe
+
+    /// The recovery keyframe and the frames behind it often arrive
+    /// together, before the renderer has taken the keyframe. Refusing
+    /// them would leave a hole nobody reports.
+    func testFramesBehindTheRecoveryKeyframeAreAdmitted() {
+        let core = makeCore()
+        core.beginVideoRecovery(
+            cause: .fecAssemblerDamage, frame: FrameNumber(rawValue: 9),
+            now: Self.now)
+        XCTAssertFalse(core.admitVideoUnit(unit(9)))
+        XCTAssertTrue(core.admitVideoUnit(unit(10, idr: true)))
+        XCTAssertTrue(core.admitVideoUnit(unit(11)))
+        XCTAssertTrue(core.idrStats.recoveryOutstanding,
+                      "only the renderer's enqueue ends the episode")
+        core.noteVideoIrapEnqueued(frame: FrameNumber(rawValue: 10))
+        XCTAssertFalse(core.idrStats.recoveryOutstanding)
+        XCTAssertTrue(core.admitVideoUnit(unit(12)))
+    }
+
+    /// New damage behind an admitted keyframe shuts the gate again.
+    func testDamageBehindTheKeyframeShutsTheGateAgain() {
+        let core = makeCore()
+        core.beginVideoRecovery(
+            cause: .fecAssemblerDamage, frame: FrameNumber(rawValue: 9),
+            now: Self.now)
+        XCTAssertTrue(core.admitVideoUnit(unit(10, idr: true)))
+        core.beginVideoRecovery(
+            cause: .fecAssemblerDamage, frame: FrameNumber(rawValue: 11),
+            now: Self.now)
+        XCTAssertFalse(core.admitVideoUnit(unit(12)))
+    }
+
+    /// The renderer takes a keyframe after a frame behind it was refused:
+    /// the picture is already behind, so the episode stays open, asks at
+    /// once, and tells the handoff to await another keyframe.
+    func testAKeyframeWhoseFollowerWasRefusedDoesNotEndTheEpisode() {
+        let demands = Locked<[UInt32]>([])
+        let core = makeCore(demands: demands)
+        XCTAssertTrue(core.admitVideoUnit(unit(10, idr: true)))
+        core.requestVideoRecovery(after: FrameNumber(rawValue: 8))
+        XCTAssertEqual(core.idrStats.requestsSent, 1)
+        XCTAssertFalse(core.admitVideoUnit(unit(11)))
+
+        core.noteVideoIrapEnqueued(frame: FrameNumber(rawValue: 10))
+        XCTAssertTrue(core.idrStats.recoveryOutstanding)
+        XCTAssertEqual(core.idrStats.requestsSent, 2)
+        XCTAssertEqual(demands.all, [11])
+
+        XCTAssertTrue(core.admitVideoUnit(unit(20, idr: true)))
+        core.noteVideoIrapEnqueued(frame: FrameNumber(rawValue: 20))
+        XCTAssertFalse(core.idrStats.recoveryOutstanding)
+    }
+
     // MARK: - Damage in order
 
     /// Skipped frames are reported after the frames before them reach the

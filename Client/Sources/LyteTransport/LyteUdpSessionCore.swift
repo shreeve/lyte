@@ -201,8 +201,9 @@ public final class LyteUdpSessionCore: @unchecked Sendable {
         // with lastInputSeq closes every pending event at or below it.
         // Upstream half of the renderer recovery gate: P samples already
         // queued when damage is discovered must not race the handoff flush.
-        guard idrRecovery.withLock({ $0.admits(isRandomAccess: unit.isIDR) })
-        else {
+        guard idrRecovery.withLock({
+            $0.admit(frame: unit.frameNumber, isRandomAccess: unit.isIDR)
+        }) else {
             onVideoRecoveryTrace(.init(
                 kind: "coreRejectedNonIrap",
                 frame: unit.frameNumber,
@@ -346,7 +347,22 @@ public final class LyteUdpSessionCore: @unchecked Sendable {
                 isRandomAccess: true))
             return
         }
-        idrRecovery.withLock { $0.noteUsableIrapAccepted() }
+        let now = now()
+        let (refused, request) = idrRecovery.withLock {
+            ($0.noteUsableIrapAccepted(), $0.requestDue(now: now))
+        }
+        if let refused {
+            // A frame behind this IRAP was refused, so the picture is
+            // already behind: the episode asks again and the handoff
+            // awaits the next IRAP.
+            sendIdrRequest(request)
+            onVideoRecoveryTrace(.init(
+                kind: "coreIrapAlreadyBehind",
+                frame: refused,
+                isRandomAccess: false))
+            onVideoRecoveryDemand(.rendererFailure, refused)
+            return
+        }
         onVideoRecoveryTrace(.init(
             kind: "coreRecoveryClosedAfterIrapEnqueue",
             frame: frame,
