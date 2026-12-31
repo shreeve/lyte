@@ -266,7 +266,8 @@ final class ArqEndpointTests: XCTestCase {
     // MARK: Loss recovery
 
     func testPtoRetransmitWithBackoffAndReset() throws {
-        var a = Endpoint(channel: .ctrl)
+        var a = Endpoint(
+            channel: .ctrl, config: ArqConfig(initialRttMicroseconds: 10_000))
         var b = Endpoint(channel: .ctrl)
         try a.send(message: [0x24, 1], now: at(0))
 
@@ -294,6 +295,25 @@ final class ArqEndpointTests: XCTestCase {
         let (_, deadline3) = a.poll(now: at(pto + 3_000))
         XCTAssertNil(deadline3)
         XCTAssertTrue(a.isQuiescent)
+    }
+
+    /// Through a dark path the PTO doubles only up to its backoff ceiling.
+    func testPtoBackoffStopsAtItsCeiling() throws {
+        var a = Endpoint(
+            channel: .ctrl, config: ArqConfig(initialRttMicroseconds: 10_000))
+        try a.send(message: [0x24, 1], now: at(0))
+        var (_, deadline) = a.poll(now: at(0))
+        var last: UInt64 = 0, intervals: [UInt64] = []
+        while intervals.count < 8 {
+            let next = try XCTUnwrap(deadline)
+            intervals.append(next.microseconds - last)
+            last = next.microseconds
+            (_, deadline) = a.poll(now: next)
+        }
+        XCTAssertEqual(intervals, [
+            20_000, 40_000, 80_000, 160_000,
+            200_000, 200_000, 200_000, 200_000,
+        ])
     }
 
     func testFastRetransmitAtPacketThreshold() throws {

@@ -13,6 +13,15 @@ Sparkle shows in the update window (docs/RELEASING.md).
 - **The whole PIN is visible.** The pairing sheet no longer cuts off the
   bottom of the digits.
 
+- **Input comes back right after a network drop.** Once the network
+  returned, the mouse, keyboard and clipboard could stay dead for up to
+  another 2.7 seconds, waiting on a retry timer. The wait is about a
+  quarter of a second.
+
+- **Less traffic on a struggling link.** A lost input packet was sent
+  again with every reply that came back, dozens of times in one round
+  trip. It goes again a few times at most.
+
 ## 0.7.2 — 2026-12-30
 
 - **Install and update like the author's other Mac apps.** Lyte comes as a
