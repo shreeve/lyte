@@ -30,6 +30,10 @@ live state: [HANDOFF.md](HANDOFF.md).
   replayed in a later host run can open one unconfirmed handshake per run —
   a delay for a dialing client, not a lockout. A timestamp in the message-1
   payload retires it.
+  Within one run, a message 1 delayed from an abandoned dial can replace
+  the answer to a newer, unconfirmed one, and that client must dial again
+  ([`Setup.lean`](lean/Lyte/Setup.lean)). Keeping the replaced session's
+  keys for a moment would fix that part without a wire change.
 - **Noise u64 send counter.** The send side keeps a u16 seq API, so a
   forward jump of more than half the space cannot be told from a backwards
   seal. Move seq allocation into the transport and widen the counter.
@@ -48,6 +52,12 @@ live state: [HANDOFF.md](HANDOFF.md).
   one priority-inheriting lock. Direction: a single-owner sender thread
   that alone touches `Session`, with capture, audio and shell work posted
   through mailboxes.
+- **Repair budget.** The client asks for a lost shard while the frame is
+  under 250 ms old, but the host repairs only within about 75 ms of sending
+  it, so most asks are refused: 178 of 201 in pup's log from September to
+  December 2026, over 40 frames. Each refusal costs about a round trip
+  before the keyframe. Measure whether later repairs still beat a keyframe,
+  then give both ends one limit.
 
 ## Client
 
@@ -70,6 +80,10 @@ live state: [HANDOFF.md](HANDOFF.md).
   (`lifecycle-v1.json` pins the refusal), so an older client ignores a
   newer host's teardown and waits out the 30 s liveness timeout. In a new
   vector file, decode an unknown reason as `shuttingDown`.
+- **One-shots the receiver gives up.** A receiver drops an incomplete
+  one-shot after 30 s and never tells the sender, which resends it for good
+  and, 8,191 ids later, refuses new ones. Nothing ships one-shots yet;
+  decide how a give-up is reported before anything does.
 
 ## Browser
 
