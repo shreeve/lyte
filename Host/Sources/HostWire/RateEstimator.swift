@@ -21,7 +21,9 @@
 //     growing video queue. The clock offset cancels; skew is < 1 ms per
 //     window.
 //   • LOSS — cumulative per-channel ledgers differenced report to report
-//     over a rolling 1 s window (pre-FEC). POST-FEC LOSS — deduped
+//     over a rolling 1 s window (pre-FEC). The client's `missing` is net
+//     of late arrivals, so the difference is signed: a reordered datagram
+//     adds one where its gap showed and takes it back where it landed. POST-FEC LOSS — deduped
 //     (frame, shard) NACKs over the same window against video datagrams
 //     attempted; > 2% is rung 3.
 //   • CONTROL LAW — the verdicts decide WHEN; the CAPACITY BELIEF decides
@@ -545,6 +547,7 @@ public final class RateEstimator {
 
     private struct LossSample {
         var at: UInt64
+        /// Negative when more late arrivals landed than gaps opened.
         var missing: Int
         var received: Int
         /// The video channel's share — the post-FEC denominator.
@@ -965,6 +968,7 @@ public final class RateEstimator {
 
     /// Differences the report's cumulative ledgers against the previous
     /// report's (u32 wrap-tolerant — the codec's documented semantics).
+    /// Returns what the report added net of late arrivals.
     private func absorbChannelLedgers(
         _ report: FeedbackReport, now: UInt64
     ) -> (missing: Int, received: Int) {
@@ -972,24 +976,27 @@ public final class RateEstimator {
         var newReceived = 0
         var videoAttempted = 0
         for stats in report.channels {
-            let previous = previousChannelTotals[stats.channel.rawValue]
-            let dMissing = stats.missing &- (previous?.missing ?? 0)
-            let dReceived = stats.received &- (previous?.received ?? 0)
-            // A first report (or counter regression from a client
-            // restart) contributes nothing this window.
-            if previous != nil, dMissing < 1 << 31, dReceived < 1 << 31 {
-                var missing = Int(dMissing)
-                if stats.channel == .videoActive {
-                    missing -= redeemHostDropCredits(upTo: missing)
-                    videoAttempted += missing + Int(dReceived)
+            // A first report contributes nothing this window. Neither does
+            // a counter regression (a client restart): `received` falls, or
+            // `missing` falls by more than the arrivals that could fill it.
+            if let previous = previousChannelTotals[stats.channel.rawValue] {
+                let received = Int(Int32(
+                    bitPattern: stats.received &- previous.received))
+                var missing = Int(Int32(
+                    bitPattern: stats.missing &- previous.missing))
+                if received >= 0, missing >= -received {
+                    if stats.channel == .videoActive {
+                        missing -= redeemHostDropCredits(upTo: missing)
+                        videoAttempted += missing + received
+                    }
+                    newMissing += missing
+                    newReceived += received
                 }
-                newMissing += missing
-                newReceived += Int(dReceived)
             }
             previousChannelTotals[stats.channel.rawValue] =
                 (stats.received, stats.missing)
         }
-        if newMissing > 0 || newReceived > 0 {
+        if newMissing != 0 || newReceived > 0 {
             lossWindow.append(LossSample(
                 at: now, missing: newMissing, received: newReceived,
                 videoAttempted: videoAttempted
@@ -1048,6 +1055,8 @@ public final class RateEstimator {
             missing += sample.missing
             received += sample.received
         }
+        // A late arrival outlives the gap it fills by up to its lateness.
+        missing = max(missing, 0)
         let total = missing + received
         guard total > 0 else { return 0 }
         return Double(missing) / Double(total)

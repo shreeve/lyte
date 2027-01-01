@@ -566,6 +566,54 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(estimator.stats.lossDownshifts, 2)
     }
 
+    /// `missing` is net of late arrivals, so reordering raises it in one
+    /// report and lowers it in the next. Over the window only the datagrams
+    /// that never arrived are loss: 1% here, however many came late.
+    func testLateArrivalsRefundTheLossTheyWereCountedAs() {
+        let estimator = makeEstimator()
+        let driver = EstimatorDriver(self, estimator)
+        var received: UInt32 = 0
+        var missing: UInt32 = 0
+        func beat(_ sent: UInt32, lost: UInt32, late: UInt32, arrivedLate: UInt32)
+            -> RateEstimatorVerdict {
+            received += sent - lost - late + arrivedLate
+            missing = missing + lost + late - arrivedLate
+            return driver.beat(
+                bottleneckMbps: 18,
+                channels: lossLedger(received: received, missing: missing))
+        }
+        for _ in 0..<41 { _ = beat(100, lost: 0, late: 0, arrivedLate: 0) }
+        for pair in 0..<120 {
+            let odd = beat(100, lost: 1, late: 15, arrivedLate: 0)
+            let even = beat(100, lost: 1, late: 0, arrivedLate: 15)
+            XCTAssertNil(odd.newRateBitsPerSecond)
+            XCTAssertNil(even.newRateBitsPerSecond)
+            guard pair >= 20 else { continue }
+            XCTAssertEqual(even.lossFraction, 0.01, accuracy: 0.005)
+        }
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+    }
+
+    /// A late arrival is also a received datagram. A `missing` that falls
+    /// by more than arrived is another ledger, not a refund: the report
+    /// contributes nothing, and the loss already seen stands.
+    func testACounterRegressionIsNotARefund() {
+        let estimator = makeEstimator()
+        func ingest(received: UInt32, missing: UInt32, at ms: UInt64) -> Double {
+            estimator.ingest(
+                report(samples: [], clientMicros: ms * 1_000,
+                       channels: lossLedger(received: received, missing: missing)),
+                now: ms * Self.ms, inRecovery: false).lossFraction
+        }
+        _ = ingest(received: 1_000, missing: 0, at: 25)
+        XCTAssertEqual(
+            ingest(received: 1_095, missing: 5, at: 50), 0.05, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 1_097, missing: 0, at: 75), 0.05, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 10, missing: 0, at: 100), 0.05, accuracy: 1e-9)
+    }
+
     /// The floor deadlock: at 500 kbps the pacer
     /// spaces full-size datagrams ~18 ms apart, so a FIXED train-split
     /// gap never sees a train, no delivery sample ever forms, and the
