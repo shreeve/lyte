@@ -160,14 +160,36 @@ final class PathRateGateTests: XCTestCase {
     }
 
     /// Jitter does not hide a squeeze: the same cut, on time, when every
-    /// datagram is also 20 ± 10 ms late.
-    func testASqueezeUnderJitterIsBackedOffPromptly() throws {
-        let outcome = try PathSimulation.run(Self.squeezeUnderJitter)
-        XCTAssertLessThanOrEqual(
-            outcome.secondsToFall(to: 8_500_000, from: 8) ?? .infinity, 1.5,
-            outcome.row)
-        XCTAssertLessThanOrEqual(
-            outcome.queueP95(from: 12, to: 20), 60, outcome.row)
+    /// datagram is also 20 ± 10 ms late. Nor does it hide the link's
+    /// return: many jittered trains together measure it.
+    func testASqueezeUnderJitterIsBackedOffPromptlyAndReturnedFrom() throws {
+        for seed: UInt64 in [0x1055, 1, 2, 3, 4] {
+            let outcome = try PathSimulation.run(
+                Self.squeezeUnderJitter, seed: seed)
+            XCTAssertLessThanOrEqual(
+                outcome.secondsToFall(to: 8_500_000, from: 8) ?? .infinity,
+                1.5, outcome.row)
+            XCTAssertLessThanOrEqual(
+                outcome.queueP95(from: 12, to: 20), 60, outcome.row)
+            XCTAssertLessThanOrEqual(
+                outcome.secondsToHold ?? .infinity, 9, outcome.row)
+            XCTAssertGreaterThanOrEqual(
+                outcome.settledRate(), 30_000_000, outcome.row)
+        }
+    }
+
+    /// A slow link that jitters is not mistaken for a fast one: a few
+    /// datagrams that land close together by chance prove nothing.
+    func testASlowJitteryLinkIsNotOverrun() throws {
+        for seed: UInt64 in [0x1055, 5, 8] {
+            let outcome = try PathSimulation.run(Self.slowJittery, seed: seed)
+            XCTAssertLessThanOrEqual(
+                outcome.rates(from: 12, to: 62).max() ?? .max, 16_000_000,
+                outcome.row)
+            XCTAssertGreaterThanOrEqual(
+                outcome.framesDelivered, outcome.framesOffered * 97 / 100,
+                outcome.row)
+        }
     }
 
     /// A screen that goes quiet inside a squeeze shows little of the link,

@@ -208,6 +208,44 @@ final class RateEstimatorGateTests: XCTestCase {
                        10e6 * 0.85, accuracy: 0.6e6)
     }
 
+    /// Jitter of 0 to 20 ms on every datagram scatters a 9 ms train past
+    /// recognition; a few hundred of them still say what the path carries.
+    /// From 5 Mbps the rate climbs to a 12 Mbps path and stops near it.
+    func testJitteredTrainsTogetherMeasureThePath() {
+        let estimator = makeEstimator {
+            $0.ceilingBitsPerSecond = 50_000_000
+            $0.initialRateBitsPerSecond = 5_000_000
+        }
+        let driver = EstimatorDriver(self, estimator, now: 100 * Self.ms)
+        var random: UInt64 = 7
+        func jitter() -> UInt64 {
+            random = random &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return (random >> 33) % 20_000
+        }
+        var highest = 0
+        for beat in 0..<1_600 {
+            driver.now += 25 * Self.ms
+            driver.clientMicros += 25_000
+            let pace = Double(estimator.rateBitsPerSecond)
+            let samples = train(
+                estimator, seqStart: driver.seq, count: 12,
+                sendStartNS: driver.now - 60 * Self.ms,
+                sendSpacingNS: UInt64(1_152 * 8 / pace * 1e9),
+                bottleneckBitsPerSecond: min(pace, 12e6))
+            driver.seq += 12
+            for i in arrivals.indices { arrivals[i] += jitter() }
+            _ = estimator.ingest(
+                report(samples: samples, clientMicros: driver.clientMicros),
+                now: driver.now, inRecovery: false)
+            highest = max(highest, estimator.rateBitsPerSecond)
+            if beat == 1_200 {
+                XCTAssertGreaterThanOrEqual(
+                    estimator.rateBitsPerSecond, 11_000_000)
+            }
+        }
+        XCTAssertLessThanOrEqual(highest, 17_000_000)
+    }
+
     func testUniformlySlowTrainStillVotesHonest() {
         // The guard's other edge: a genuinely slow path stretches every
         // gap alike (max gap ≈ 1/(n−1) of the span) — that reading is

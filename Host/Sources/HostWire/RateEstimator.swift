@@ -136,6 +136,14 @@ extension RateEstimator {
     /// How long one reordered train marks the path as reordering.
     static let reorderMemoryNS: UInt64 = 1_000_000_000
 
+    /// How many trains a reordering path needs before they say how fast it
+    /// is, and how old and how many they may be. Averaging 32 leaves
+    /// ± 10 ms of jitter about a fifth of a small train's span; a few
+    /// seconds of them, far less.
+    static let trainFitMinTrains = 32
+    static let trainFitMaxTrains = 256
+    static let trainFitWindowNS: UInt64 = 5_000_000_000
+
     /// How many recent full-train samples the anchor medians span (raw
     /// and honest). 3 with 2 consecutive overuse reports: a genuine drop
     /// fills two slots by fire time, a lone outlier is outvoted.
@@ -286,6 +294,58 @@ enum LossVerdict: Int, Comparable {
     }
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// How fast a path that jitters carries its trains. Jitter moves each
+/// datagram alone, so one train's span says little. Across many trains it
+/// cancels: the slope of arrival time over bytes sent, fitted by least
+/// squares with each train keeping its own start, is the path's.
+private struct TrainFit {
+    private var trains = Deque<(at: UInt64, bits: Double, seconds: Double)>()
+
+    /// One train in send order: the wire bytes and arrival of each datagram.
+    mutating func add(
+        _ train: some Collection<(bytes: Int, arrivalMicros: UInt64)>,
+        now: UInt64
+    ) {
+        guard let base = train.first?.arrivalMicros else { return }
+        let count = Double(train.count)
+        var sent = 0.0, sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0
+        for datagram in train {
+            sent += Double(datagram.bytes) * 8
+            let arrival = Double(
+                Int64(bitPattern: datagram.arrivalMicros &- base)) / 1e6
+            sumX += sent
+            sumY += arrival
+            sumXX += sent * sent
+            sumXY += sent * arrival
+        }
+        trains.append((at: now, bits: sumXX - sumX * sumX / count,
+                       seconds: sumXY - sumX * sumY / count))
+        while trains.count > RateEstimator.trainFitMaxTrains {
+            trains.removeFirst()
+        }
+    }
+
+    mutating func expire(now: UInt64) {
+        while let first = trains.first,
+              now &- first.at > RateEstimator.trainFitWindowNS {
+            trains.removeFirst()
+        }
+    }
+
+    mutating func removeAll() { trains.removeAll() }
+
+    /// Bits per second, or nil while too few trains say. Infinite when they
+    /// show no time passing at all.
+    var rate: Double? {
+        guard trains.count >= RateEstimator.trainFitMinTrains else {
+            return nil
+        }
+        let bits = trains.reduce(0) { $0 + $1.bits }
+        let seconds = trains.reduce(0) { $0 + $1.seconds }
+        return seconds > 0 ? bits / seconds : .infinity
+    }
 }
 
 /// What one ingested report did to the estimate — the session applies
@@ -514,8 +574,11 @@ public final class RateEstimator {
     private var recentHonestDeliveries = Deque<(at: UInt64, rate: Double)>()
     /// When the current overuse streak opened (invariant 2's clock).
     private var inflatedStreakSinceNS: UInt64?
-    /// The last train that arrived out of order.
+    /// The last train that arrived out of order, and what the trains say
+    /// together while the path reorders. A queue starts the fit over: what
+    /// stood before it says nothing about it.
     private var reorderedAt: UInt64?
+    private var trainFit = TrainFit()
     /// The highest rate a standing queue has cut, until the rate is back
     /// at `recoveryTargetFraction` of it.
     private var rateBeforeFall: Double?
@@ -841,6 +904,7 @@ public final class RateEstimator {
         beliefBits = Double(belief)
         deliveryWindow.removeAll(keepingCapacity: true)
         deliveryWindowMax = nil
+        trainFit.removeAll()
         recentRawDeliveries.removeAll(keepingCapacity: true)
         recentHonestDeliveries.removeAll(keepingCapacity: true)
         lastDeliveryRate = nil
@@ -918,6 +982,10 @@ public final class RateEstimator {
     /// The median of the fresh honest votes. Nil when none exist (a fall
     /// is then bounded multiplicative).
     private var honestAnchorRate: Double? {
+        if let fitted = trainFit.rate {
+            return fitted < Double(rateBitsPerSecond)
+                * (1 - Self.censoredSampleMarginFraction) ? fitted : nil
+        }
         guard !recentHonestDeliveries.isEmpty else { return nil }
         let sorted = recentHonestDeliveries.map(\.rate).sorted()
         return sorted[sorted.count / 2]
@@ -956,6 +1024,7 @@ public final class RateEstimator {
         recentHonestDeliveries.removeAll {
             now &- $0.at > Self.honestVoteWindowNS
         }
+        trainFit.expire(now: now)
         recentRawDeliveries.removeAll {
             now &- $0.at > Self.sampleWindowNS
         }
@@ -1183,9 +1252,9 @@ public final class RateEstimator {
             lastDeliveryAt = now
             // Any train may RAISE the belief, capped at its pace: arriving
             // faster than we sent is queue compression, proving only that
-            // the path carried our pace. While the path reorders, a few
-            // datagrams can land close together by chance and prove
-            // nothing.
+            // the path carried our pace. While the path reorders, one
+            // train can land close together by chance and proves nothing;
+            // many of them together do.
             let pace = Double(paceBits > 0 ? paceBits : rateBitsPerSecond)
             if zip(train, train.dropFirst()).contains(where: {
                 $0.arrivalMicros > $1.arrivalMicros
@@ -1193,9 +1262,15 @@ public final class RateEstimator {
             let reordering = reorderedAt.map {
                 now &- $0 <= Self.reorderMemoryNS
             } ?? false
-            if train.count >= Self.minTrainPackets || !reordering,
-               min(rate, pace) > beliefBits ?? 0 {
-                beliefBits = min(rate, pace)
+            if reordering {
+                trainFit.add(
+                    train.lazy.map { ($0.bytes, $0.arrivalMicros) }, now: now)
+            } else {
+                trainFit.removeAll()
+            }
+            let proven = min(reordering ? trainFit.rate ?? 0 : rate, pace)
+            if proven > beliefBits ?? 0 {
+                beliefBits = proven
                 stats.beliefRaises += 1
             }
             // Only FULL trains vote against it: a few datagrams measure
@@ -1389,6 +1464,7 @@ public final class RateEstimator {
         inflatedStreakStartMicros = inflation
         inflatedStreakPeakMicros = inflation
         inflatedStreakSinceNS = now
+        trainFit.removeAll()
     }
 
     /// Climb needs a delivery train inside `upshiftEvidenceWindowNS`.
