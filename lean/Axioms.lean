@@ -97,3 +97,9 @@ import Lyte
 #print axioms Lyte.Keyframe.never_torn
 #print axioms Lyte.Keyframe.behind_means_asking
 #print axioms Lyte.Keyframe.one_keyframe_heals
+#print axioms Lyte.Ledger.missing_is_holes
+#print axioms Lyte.Ledger.arrived_is_no_hole
+#print axioms Lyte.Ledger.refund_has_arrivals
+#print axioms Lyte.Ledger.lost_is_new_holes
+#print axioms Lyte.Ledger.late_is_not_lost
+#print axioms Lyte.Ledger.reordering_is_not_loss
