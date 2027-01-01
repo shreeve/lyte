@@ -56,6 +56,8 @@ live state: [HANDOFF.md](HANDOFF.md).
   about forty constants and several rules that exist to doubt its own
   signals. With loss, late shards and the delay floor measured correctly,
   many overlap. Simplify it one rule at a time under `PathRateGateTests`,
+  cut harder when loss is far beyond what FEC repairs (at 20% the descent
+  to the floor takes about 15 s), recover sooner from a squeeze with jitter,
   then prove of the simpler version in `lean/`, under stated assumptions
   about the network: the rate climbs back within a bounded time when delay
   is flat and repair is coping; a standing queue cuts it within a bounded
