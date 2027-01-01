@@ -1491,10 +1491,6 @@ public final class RateEstimator {
         pacerBacklogBytes: Int,
         now: UInt64
     ) -> RateEstimatorVerdict.Change? {
-        let downshiftAllowed = lastDownshiftAt.map {
-            now &- $0 >= Self.downshiftMinIntervalNS
-        } ?? true
-        let deliveryFresh = hasFreshDeliveryEvidence(now: now)
         let backlogFloorBytes = max(1, Int(
             Double(rateBitsPerSecond)
                 * Double(Self.selfReferenceBacklogWindowNS) / 8e9
@@ -1505,147 +1501,45 @@ public final class RateEstimator {
                >= Double(rateBitsPerSecond) {
             restoredFromBits = nil
         }
-        // A restored rate is unproven: the first trouble undoes it — no
-        // persistence, no FEC hold band, no sparse-evidence freeze (the
-        // undo is one bounded step, not a ratchet).
-        let restored = restoredFromBits != nil
-        let fallEvidence = deliveryFresh || backlogStanding || restored
 
-        if overuse, downshiftAllowed {
-            // THE HONESTY LAW. The verdict decided WHEN; this decides
-            // WHETHER and WHERE, from what a censored sender cannot
-            // fake. EXECUTE on instant corroboration, or on persisted
-            // pressure that is not purely self-explaining: a grown
-            // queue, a fresh honest median under the belief, or no
-            // standing backlog all testify; standing backlog with only
-            // censored samples is us measuring ourselves.
-            let anchor = overuseAnchorRate.map(Int.init)
-            let queueGrew = inflatedStreakStartMicros.map {
-                saturatingDifference(queuingDelayMicroseconds ?? 0, $0)
-                    >= Self.overuseThresholdMicroseconds
-            } ?? false
-            let honestMedian = honestAnchorRate
-            let belief = beliefBits ?? Double(rateBitsPerSecond)
-            let honestLow = honestMedian.map { $0 < belief } ?? false
-            let selfExplaining = backlogStanding && honestMedian == nil
-            // Loss corroborates at once, but for an echo: a hole that
-            // just closed leaves a percent or two of NACKs for frames
-            // that already drained.
-            let instant = loss >= .coping
-            let persisted = restored
-                || now &- (inflatedStreakSinceNS ?? now)
-                    >= Self.beliefDemotionSustainNS
-            let wouldFall = instant
-                || (persisted && (queueGrew || honestLow || !selfExplaining))
-
-            if wouldFall, !fallEvidence {
-                // No recent train and no standing backlog: keepalive
-                // cannot move the rate. Overuse still blocks rises.
+        let fallAllowed = lastDownshiftAt.map {
+            now &- $0 >= Self.downshiftMinIntervalNS
+        } ?? true
+        if fallAllowed, let reason = reasonToFall(
+            overuse: overuse, loss: loss, lossFraction: lossFraction,
+            backlogStanding: backlogStanding, now: now) {
+            // No recent train and no standing backlog: keepalive cannot
+            // move the rate. A restored rate is unproven, and its undoing
+            // is one bounded step, not a ratchet.
+            guard hasFreshDeliveryEvidence(now: now) || backlogStanding
+                || restoredFromBits != nil
+            else {
                 stats.sparseEvidenceHolds += 1
                 lastAdjustAt = now
                 return nil
-            } else if wouldFall {
-                // The fall executes against the belief. Invariant 2: a
-                // fresh honest median below it demotes it, so the fall
-                // lands on measured delivery; with no honest evidence
-                // the fall is bounded multiplicative.
-                let demoted: Double
-                if let honestMedian, honestLow {
-                    demoted = honestMedian
-                    beliefBits = honestMedian
-                    stats.beliefDemotions += 1
-                } else {
-                    demoted = belief
-                }
-                lastOveruseFall = OveruseFallForensics(
-                    anchorBitsPerSecond: anchor,
-                    rateBeforeBitsPerSecond: rateBitsPerSecond,
-                    streakPeakMicroseconds: inflatedStreakPeakMicros,
-                    streakStartMicroseconds: inflatedStreakStartMicros,
-                    queuingDelayMicroseconds: queuingDelayMicroseconds,
-                    pacerBacklogBytes: pacerBacklogBytes,
-                    lastFullTrainBitsPerSecond:
-                        lastFullTrainRate.map(Int.init),
-                    lastFullTrainAgeNS:
-                        lastFullTrainAt.map { now &- $0 },
+            }
+            let rate = Double(rateBitsPerSecond)
+            let target: Double
+            switch reason {
+            case .overuse:
+                let belief = demoteBelief(now: now)
+                noteOveruseFall(
+                    belief: belief, pacerBacklogBytes: pacerBacklogBytes,
                     lossFraction: lossFraction,
-                    postFecLossFraction: postFecLossFraction,
-                    capacityBeliefBitsPerSecond: Int(demoted),
-                    honestAnchorBitsPerSecond: honestMedian.map(Int.init),
-                    streakAgeNS: inflatedStreakSinceNS.map { now &- $0 }
-                )
-                // A fall while probing ABOVE the belief it held, inside
-                // the demoted belief's headroom band, is a failed probe:
-                // arm the cadence. A fall from at or below the belief (the
-                // rate was only using capacity it had proven) or a crash
-                // located no wall.
-                let bandFloor = demoted / Self.probeHeadroomFactor
-                let probing = Double(rateBitsPerSecond) > belief
-                let crash = demoted
-                    < Double(rateBitsPerSecond) * Self.crashDemotionFraction
-                if probing, Double(rateBitsPerSecond) >= bandFloor, !crash {
-                    cadenceHoldUntilNS = now &+ Self.probeCadenceNS
-                    cadenceBandFloorBits = bandFloor
-                }
-                executeFall(to: clamp(min(
-                    Int(demoted * Self.downshiftFactor),
-                    Int(Double(rateBitsPerSecond) * Self.downshiftFactor)
-                )), armsRecoveryTarget: true, now: now)
-                return .overuse
-            } else if persisted {
-                // Self-explaining persisted pressure: held. Overuse
-                // still blocks rises; the fall limiter stays free.
-                stats.selfReferenceHolds += 1
-            } else {
-                // Withheld awaiting persistence; booked as a stall hold
-                // when fresh drain evidence sits inside a bounded hole.
-                let holePeak = inflatedStreakPeakMicros ?? Int64.max
-                let drainFresh = lastFullTrainAt.map {
-                    now &- $0 <= Self.stallEvidenceWindowNS
-                } ?? false
-                let drainOutranPace = drainFresh
-                    && (lastFullTrainRate ?? 0)
-                        >= Double(rateBitsPerSecond)
-                        * Self.stallBurstRateFactor
-                if drainOutranPace,
-                   holePeak <= Self.stallGapCeilingMicroseconds {
-                    stats.stallHolds += 1
-                } else {
-                    stats.fallDeferrals += 1
-                }
+                    postFecLossFraction: postFecLossFraction, now: now)
+                target = min(belief, rate) * Self.downshiftFactor
+            case .loss:
+                // GCC's loss response: a 20% loss window falls 10%, a 50%
+                // catastrophe 25% per beat.
+                target = rate * (1 - lossFraction / 2)
+                stats.lossDownshifts += 1
+            case .postFecLoss, .evidence:
+                target = rate * Self.downshiftFactor
+                stats.postFecDownshifts += 1
             }
-        }
-
-        let lossFails = loss == .failing || (restored && loss > .clean)
-        if lossFails, lossFraction > Self.lossDownshiftThreshold
-            || (restored && lossFraction >= Self.lossCleanThreshold),
-           downshiftAllowed {
-            guard fallEvidence else {
-                stats.sparseEvidenceHolds += 1
-                lastAdjustAt = now
-                return nil
-            }
-            // GCC's loss response: rate × (1 − loss/2) — a 20% loss
-            // window falls 10%, a 50% catastrophe falls 25% per beat.
-            executeFall(to: clamp(Int(
-                Double(rateBitsPerSecond) * (1 - lossFraction / 2)
-            )), armsRecoveryTarget: false, now: now)
-            stats.lossDownshifts += 1
-            return .loss
-        }
-
-        if lossFails, downshiftAllowed {
-            guard fallEvidence else {
-                stats.sparseEvidenceHolds += 1
-                lastAdjustAt = now
-                return nil
-            }
-            // Rung 3: loss FEC could not absorb, so no hold band.
-            executeFall(to: clamp(Int(
-                Double(rateBitsPerSecond) * Self.downshiftFactor
-            )), armsRecoveryTarget: false, now: now)
-            stats.postFecDownshifts += 1
-            return .postFecLoss
+            executeFall(to: clamp(Int(target)),
+                        armsRecoveryTarget: reason == .overuse, now: now)
+            return reason
         }
 
         if !overuse, loss == .clean {
@@ -1703,6 +1597,110 @@ public final class RateEstimator {
         stats.upshifts += 1
         if loss == .echo { stats.upshiftsUnderMildPostFec += 1 }
         return .evidence
+    }
+
+    /// Why the rate should fall on this report, or nil. A standing queue
+    /// speaks first, then loss.
+    private func reasonToFall(
+        overuse: Bool, loss: LossVerdict, lossFraction: Double,
+        backlogStanding: Bool, now: UInt64
+    ) -> RateEstimatorVerdict.Change? {
+        let restored = restoredFromBits != nil
+        if overuse {
+            // THE HONESTY LAW: what a censored sender cannot fake. Loss
+            // corroborates at once, but for an echo: a hole that just
+            // closed leaves a percent or two of NACKs for frames that
+            // already drained. Otherwise the pressure must persist and not
+            // be purely self-explaining: a grown queue, a fresh honest
+            // median under the belief, or no standing backlog all testify;
+            // standing backlog with only censored samples is us measuring
+            // ourselves.
+            let persisted = restored
+                || now &- (inflatedStreakSinceNS ?? now)
+                    >= Self.beliefDemotionSustainNS
+            let queueGrew = inflatedStreakStartMicros.map {
+                saturatingDifference(queuingDelayMicroseconds ?? 0, $0)
+                    >= Self.overuseThresholdMicroseconds
+            } ?? false
+            let selfExplaining = backlogStanding && honestAnchorRate == nil
+            if loss >= .coping
+                || persisted && (queueGrew || !selfExplaining) {
+                return .overuse
+            }
+            noteHeldOveruse(persisted: persisted, now: now)
+        }
+        // A restored rate is unproven: the first trouble undoes it.
+        guard loss == .failing || restored && loss > .clean else { return nil }
+        return lossFraction > Self.lossDownshiftThreshold
+            || restored && lossFraction >= Self.lossCleanThreshold
+            ? .loss : .postFecLoss
+    }
+
+    /// Counts an overuse verdict that did not execute: self-explaining
+    /// pressure, a radio hole whose drain is already in, or pressure still
+    /// short of its persistence.
+    private func noteHeldOveruse(persisted: Bool, now: UInt64) {
+        guard !persisted else {
+            stats.selfReferenceHolds += 1
+            return
+        }
+        let drainOutranPace = lastFullTrainAt.map {
+            now &- $0 <= Self.stallEvidenceWindowNS
+        } ?? false && (lastFullTrainRate ?? 0)
+            >= Double(rateBitsPerSecond) * Self.stallBurstRateFactor
+        if drainOutranPace, let peak = inflatedStreakPeakMicros,
+           peak <= Self.stallGapCeilingMicroseconds {
+            stats.stallHolds += 1
+        } else {
+            stats.fallDeferrals += 1
+        }
+    }
+
+    /// The belief an overuse fall answers to. Invariant 2: a fresh honest
+    /// median below it demotes it, so the fall lands on measured delivery;
+    /// with no honest evidence the fall is bounded multiplicative.
+    ///
+    /// A fall while probing ABOVE the belief it held, inside the demoted belief's
+    /// headroom band, is a failed probe and arms the cadence. A fall from at
+    /// or below the belief (the rate was only using capacity it had proven)
+    /// or a crash located no wall.
+    private func demoteBelief(now: UInt64) -> Double {
+        let rate = Double(rateBitsPerSecond)
+        let held = beliefBits ?? rate
+        var belief = held
+        if let honest = honestAnchorRate, honest < held {
+            belief = honest
+            beliefBits = honest
+            stats.beliefDemotions += 1
+        }
+        let bandFloor = belief / Self.probeHeadroomFactor
+        if rate > held, rate >= bandFloor,
+           belief >= rate * Self.crashDemotionFraction {
+            cadenceHoldUntilNS = now &+ Self.probeCadenceNS
+            cadenceBandFloorBits = bandFloor
+        }
+        return belief
+    }
+
+    /// Keeps the evidence an overuse fall answered to, for the log.
+    private func noteOveruseFall(
+        belief: Double, pacerBacklogBytes: Int, lossFraction: Double,
+        postFecLossFraction: Double, now: UInt64
+    ) {
+        lastOveruseFall = OveruseFallForensics(
+            anchorBitsPerSecond: overuseAnchorRate.map(Int.init),
+            rateBeforeBitsPerSecond: rateBitsPerSecond,
+            streakPeakMicroseconds: inflatedStreakPeakMicros,
+            streakStartMicroseconds: inflatedStreakStartMicros,
+            queuingDelayMicroseconds: queuingDelayMicroseconds,
+            pacerBacklogBytes: pacerBacklogBytes,
+            lastFullTrainBitsPerSecond: lastFullTrainRate.map(Int.init),
+            lastFullTrainAgeNS: lastFullTrainAt.map { now &- $0 },
+            lossFraction: lossFraction,
+            postFecLossFraction: postFecLossFraction,
+            capacityBeliefBitsPerSecond: Int(belief),
+            honestAnchorBitsPerSecond: honestAnchorRate.map(Int.init),
+            streakAgeNS: inflatedStreakSinceNS.map { now &- $0 })
     }
 
     /// Every executing fall lands here. A fall that undoes a quiet
