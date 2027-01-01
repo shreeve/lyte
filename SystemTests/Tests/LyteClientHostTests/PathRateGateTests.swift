@@ -132,6 +132,17 @@ final class PathRateGateTests: XCTestCase {
             outcome.secondsToHold ?? .infinity, 15, outcome.row)
     }
 
+    /// A route that grows 40 ms longer has no queue, and neither has a
+    /// radio that leaves its channel for 70 to 100 ms at a time.
+    func testALongerRouteAndAScanningRadioKeepTheRate() throws {
+        for path in [Self.delayStep, Self.wifiDwells] {
+            let outcome = try PathSimulation.run(path)
+            XCTAssertEqual(outcome.secondsToHold, 0, outcome.row)
+            XCTAssertEqual(
+                outcome.estimator.downshifts, 0, outcome.row)
+        }
+    }
+
     // MARK: - Congestion still cuts the rate
 
     /// A squeeze from 50 to 8 Mbps under a picture that wants 35: the rate

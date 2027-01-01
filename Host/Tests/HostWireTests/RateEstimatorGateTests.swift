@@ -165,40 +165,47 @@ final class RateEstimatorGateTests: XCTestCase {
 
     // MARK: - The stretched-train guard
 
-    func testHoleDominatedTrainIsRecusedFromTheHonestVote() {
-        // A radio hole inside a train, in virtual time: 12 shards
-        // sent back-to-back at the 20 Mbps pace; the first five arrive
-        // tight (200 µs apart), a 150 ms radio hole opens, the rest
-        // arrive tight behind it. The span reads ~0.7 Mbps — "honest"
-        // by the pace margin — but the span IS the hole (max gap ≈ 99%
-        // of it). Such a reading must keep its delivery-window role
-        // and lose its vote: no honest sample, one recusal.
+    /// A radio hole inside a train, in virtual time: 12 shards sent
+    /// back-to-back at the 20 Mbps pace, the first five arriving tight, a
+    /// 150 ms hole, the rest tight behind it. The span reads about 0.7 Mbps.
+    /// Four such trains, as one scan makes, cost the rate nothing; and a
+    /// squeeze to 10 Mbps right after them falls to what the squeeze
+    /// measures, never to what the holes did.
+    func testRadioHolesInsideTrainsNeitherCutTheRateNorDeepenAFall() {
         let estimator = makeEstimator()
-        var samples: [FeedbackReport.Dispersion.Sample] = []
-        for i in 0..<12 {
-            let seq = ChannelSeq(rawValue: UInt16(i))
-            estimator.noteSent(
-                channel: .videoActive, seq: seq, bytes: 1_152,
-                now: 10 * Self.ms + UInt64(i) * 500_000
-            )
-            let tight = UInt64(i) * 200
-            let hole: UInt64 = i >= 5 ? 150_000 : 0
-            arrivals.append(
-                Self.clockOffsetMicros + 10_000 + tight + hole)
-            samples.append(FeedbackReport.Dispersion.Sample(
-                channel: .videoActive, seq: seq,
-                arrivalDeltaMicroseconds: 0
-            ))
+        let driver = EstimatorDriver(self, estimator)
+        driver.prime()
+        for _ in 0..<4 {
+            driver.now += 250 * Self.ms
+            driver.clientMicros += 250_000
+            var samples: [FeedbackReport.Dispersion.Sample] = []
+            arrivals.removeAll()
+            for i in 0..<12 {
+                let seq = ChannelSeq(rawValue: UInt16(driver.seq + i))
+                let sentAt = driver.now - 200 * Self.ms + UInt64(i) * 460_000
+                estimator.noteSent(
+                    channel: .videoActive, seq: seq, bytes: 1_152, now: sentAt)
+                arrivals.append(
+                    Self.clockOffsetMicros + sentAt / 1_000 + 10_000
+                        + (i >= 5 ? 150_000 : 0))
+                samples.append(FeedbackReport.Dispersion.Sample(
+                    channel: .videoActive, seq: seq,
+                    arrivalDeltaMicroseconds: 0))
+            }
+            driver.seq += 12
+            XCTAssertNil(estimator.ingest(
+                report(samples: samples, clientMicros: driver.clientMicros),
+                now: driver.now, inRecovery: false).newRateBitsPerSecond)
         }
-        _ = estimator.ingest(
-            report(samples: samples, clientMicros: 200_000),
-            now: 200 * Self.ms, inRecovery: false
-        )
-        XCTAssertEqual(estimator.stats.stretchedTrainsRecused, 1)
-        XCTAssertEqual(estimator.stats.honestSamples, 0,
-                       "a hole reading must not enter the honest median")
-        XCTAssertEqual(estimator.stats.deliverySamples, 1,
-                       "the sample still feeds the delivery window")
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+        XCTAssertEqual(estimator.capacityBeliefBitsPerSecond ?? 0,
+                       Self.ceiling, accuracy: 500_000)
+
+        let fall = driver.beatUntilFall(
+            bottleneckMbps: 10, extraDelayMicros: 40_000)
+        XCTAssertEqual(fall.change, .overuse)
+        XCTAssertEqual(Double(fall.newRateBitsPerSecond ?? 0),
+                       10e6 * 0.85, accuracy: 0.6e6)
     }
 
     func testUniformlySlowTrainStillVotesHonest() {
@@ -218,7 +225,6 @@ final class RateEstimatorGateTests: XCTestCase {
         )
         XCTAssertEqual(estimator.stats.honestSamples, 1,
                        "a uniformly stretched train speaks for the path")
-        XCTAssertEqual(estimator.stats.stretchedTrainsRecused, 0)
     }
 
     func testSingleSocketBurstCannotDemoteCapacityBelief() {
@@ -1391,7 +1397,7 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling,
             "the estimator rode through every stall cycle")
         XCTAssertEqual(estimator.stats.downshifts, 0)
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 10)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 10)
     }
 
     /// A dwell TRAIN with rising peaks (70 → 90 ms) mimics queue
@@ -1418,7 +1424,7 @@ final class RateEstimatorGateTests: XCTestCase {
                 rising dwells are not a building queue — the drain says \
                 the hole closed
                 """)
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 1)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 1)
         XCTAssertEqual(estimator.stats.downshifts, 0)
     }
 
@@ -1464,13 +1470,29 @@ final class RateEstimatorGateTests: XCTestCase {
         let drained = driver.beat(bottleneckMbps: 200, extraDelayMicros: 80_000)
         XCTAssertNil(drained.newRateBitsPerSecond,
             "the drain proves the hole closed — stall hold, no fall")
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 1)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 1)
         XCTAssertEqual(estimator.stats.downshifts, 0)
         XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling,
             """
                 the dwell cost ZERO rate moves — and therefore zero \
                 VBV-forced IDRs
                 """)
+    }
+
+    /// The route grows 40 ms longer and stays so. No queue stands on it:
+    /// its trains outrun our pace, as they did before. The rate never moves
+    /// while the old baseline ages out.
+    func testALongerRouteIsNotAQueue() {
+        let estimator = makeEstimator()
+        let driver = EstimatorDriver(self, estimator)
+        driver.prime(bottleneckMbps: 200)
+        for _ in 0..<800 {
+            driver.beat(bottleneckMbps: 200, extraDelayMicros: 40_000)
+        }
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+        XCTAssertEqual(estimator.stats.downshifts, 0)
+        XCTAssertEqual(estimator.queuingDelayMicroseconds, 0,
+            "the longer route became the baseline")
     }
 
     /// A hole past the 150 ms ceiling is sustained degradation, not a
@@ -1495,7 +1517,6 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertEqual(Double(verdict.newRateBitsPerSecond!),
                        20e6 * 0.85, accuracy: 1.0e6,
             "a 400 ms hole is an outage, not a scan dwell — bite")
-        XCTAssertEqual(estimator.stats.stallHolds, 0)
     }
 
     /// Conservation is the third leg: a gap-burst shape WITH loss is a
@@ -1530,7 +1551,6 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertTrue(verdict.overuse)
         XCTAssertNotNil(verdict.newRateBitsPerSecond,
             "packets died — the hole did not close, the queue dropped")
-        XCTAssertEqual(estimator.stats.stallHolds, 0)
     }
 
     /// A closed hole ECHOES as a few NACKs: the client's completion
@@ -1571,7 +1591,7 @@ final class RateEstimatorGateTests: XCTestCase {
                 a NACK echo inside the clean column is the hole's shadow, \
                 not congestion
                 """)
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 1)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 1)
     }
 
     /// Feedback-direction loss: reports are unreliable by design (cumulative ledgers differenced across
@@ -1604,7 +1624,6 @@ final class RateEstimatorGateTests: XCTestCase {
         }
         XCTAssertEqual(clean.estimator.rateBitsPerSecond, Self.ceiling)
         XCTAssertEqual(clean.estimator.stats.downshifts, 0)
-        XCTAssertEqual(clean.estimator.stats.stallHolds, 0)
 
         // Genuine squeeze, same 50% report loss: the ingested inflated
         // reports still make the streak and the fall still bites.
@@ -1626,7 +1645,6 @@ final class RateEstimatorGateTests: XCTestCase {
         }
         XCTAssertTrue(fell,
             "feedback loss must not launder a genuine squeeze")
-        XCTAssertEqual(squeezed.estimator.stats.stallHolds, 0)
     }
 
     // MARK: - The capacity belief

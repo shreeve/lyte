@@ -63,7 +63,7 @@
 //     - Invariant 1: each full train is classified at production against
 //       the pace recorded at its release: CENSORED (≈ or above the pace),
 //       HONEST (more than `censoredSampleMarginFraction` below it — the
-//       path stretched it) or COMPRESSED (≥ `stallBurstRateFactor` × pace,
+//       path stretched it) or COMPRESSED (≥ `drainRateFactor` × pace,
 //       a drain). Any train may RAISE the belief (capped at its pace), a
 //       short one only while the path keeps order; only full, honest ones
 //       vote in a fall anchor.
@@ -161,29 +161,19 @@ extension RateEstimator {
     /// one squeezed IDR's drain).
     static let selfReferenceBacklogWindowNS: UInt64 = 5_000_000
 
-    /// The largest inflation-streak peak still booked as a stall hold
-    /// (Wi-Fi scan dwells run 70–100 ms; longer is real degradation).
-    static let stallGapCeilingMicroseconds: Int64 = 150_000
+    /// The longest delay a draining queue may still excuse. Wi-Fi scan
+    /// dwells run 70–100 ms; longer is an outage.
+    static let drainExcuseMicroseconds: Int64 = 150_000
 
     /// A full train at least this multiple of its pace is a COMPRESSED
     /// drain: packets accumulated and were released together (above
     /// pacing noise, far below any real AP drain).
-    static let stallBurstRateFactor: Double = 1.25
-
-    /// How fresh drain evidence must be to book a stall hold.
-    static let stallEvidenceWindowNS: UInt64 = 500_000_000
+    static let drainRateFactor: Double = 1.25
 
     /// Invariant 1: a full train measuring at or above (1 − this) × the
     /// pace recorded at its release is CENSORED — it measures our own
     /// pacing, may raise the belief, and never votes in a fall anchor.
     static let censoredSampleMarginFraction: Double = 0.2
-
-    /// A slow path stretches a train uniformly; a radio hole opens ONE
-    /// dominating gap. A train whose largest inter-arrival exceeds this
-    /// fraction of its arrival span measured a hole: it keeps its other
-    /// roles but gets no honest vote. 0.5 sits far above a uniform
-    /// train's share (≈1/(n−1)) and below a stall's (>0.9).
-    static let stretchGapDominanceFraction: Double = 0.5
 
     /// A path-capacity witness must span more than one socket microburst.
     /// Datagrams accepted by one sendmmsg share one timestamp; receiver-side
@@ -199,12 +189,6 @@ extension RateEstimator {
     /// Honest votes older than this expire, so a healed dip cannot
     /// demote the belief later.
     static let honestVoteWindowNS: UInt64 = 2_000_000_000
-
-    /// Consecutive reports whose inflation sits at or below half the
-    /// streak's peak (and at least `overuseThresholdMicroseconds` under
-    /// it) before the streak counts as DRAINED. Two, like the overuse
-    /// verdict itself: one lucky report minimum is not a trend.
-    static let drainCorroborationReports: Int = 2
 
     /// Where `LossVerdict` draws its lines: on loss before FEC…
     static let lossCleanThreshold: Double = 0.02
@@ -359,22 +343,16 @@ public struct RateEstimatorStats: Equatable, Sendable {
     /// Persisted overuse held because its only witnesses were censored
     /// samples under our own standing backlog.
     public var selfReferenceHolds = 0
-    /// Unpersisted overuse withheld with fresh drain evidence inside a
-    /// bounded hole (the receiver's radio blinked).
-    public var stallHolds = 0
-    /// Other overuse withheld awaiting invariant 2's persistence; the
+    /// Overuse withheld awaiting invariant 2's persistence; the
     /// fall limiter stays unconsumed.
     public var fallDeferrals = 0
-    /// Inflation streaks restarted because the queue drained to half
-    /// its peak: the pressure was spent, its honest votes purged.
+    /// Inflation streaks restarted because the queue was draining.
     public var drainRestarts = 0
     public var lossDownshifts = 0
     /// Full-train samples classified CENSORED (or compressed).
     public var censoredSamples = 0
     /// Full-train samples classified HONEST that voted.
     public var honestSamples = 0
-    /// Would-be honest trains whose span was one dominating gap.
-    public var stretchedTrainsRecused = 0
     /// Would-be honest trains confined to one socket/pacer microburst.
     public var burstGeometryTrainsRecused = 0
     /// Times a sample raised the capacity belief.
@@ -561,10 +539,9 @@ public final class RateEstimator {
     /// The worst inflation in the current streak; packets held through
     /// a dwell carry its length as delay, so this bounds the hole.
     private var inflatedStreakPeakMicros: Int64?
-    /// Consecutive reports of the current streak drained to half its
-    /// peak (see `drainCorroborationReports`).
-    private var drainedStreakReports = 0
-    /// The freshest full train's raw measurement (drain evidence).
+    /// A full train of the report being read outran our pace.
+    private var trainOutranPace = false
+    /// The freshest full train's raw measurement, for the fall's log.
     private var lastFullTrainRate: Double?
     private var lastFullTrainAt: UInt64?
 
@@ -709,6 +686,7 @@ public final class RateEstimator {
             report, recusedFrames: recusedNackFrames, now: now
         )
         let matched = matchDispersion(report, now: now)
+        trainOutranPace = false
         absorbDeliveryTrains(matched, now: now)
         let inflated = absorbDelay(matched, now: now)
         enforceEvidenceCaps()
@@ -1237,23 +1215,10 @@ public final class RateEstimator {
                     < pace * (1 - Self.censoredSampleMarginFraction)
                 if honest {
                     let sendSpan = lastSend - firstSend
-                    // See `stretchGapDominanceFraction`: a hole-
-                    // dominated train keeps its other roles, no vote.
-                    let arrivals = train.map(\.arrivalMicros).sorted()
-                    var maxGap: UInt64 = 0
-                    for i in 1..<arrivals.count {
-                        maxGap = Swift.max(
-                            maxGap, arrivals[i] - arrivals[i - 1])
-                    }
-                    let span = arrivals.last! - arrivals.first!
-                    let holeDominated = Double(maxGap)
-                        > Self.stretchGapDominanceFraction * Double(span)
                     if sendSpan < Self.honestMinSendSpanNS {
                         // One sendmmsg/pacer microburst shows receiver
                         // serialization, not sustained capacity.
                         stats.burstGeometryTrainsRecused += 1
-                    } else if holeDominated {
-                        stats.stretchedTrainsRecused += 1
                     } else {
                         stats.honestSamples += 1
                         recentHonestDeliveries.append((at: now, rate: rate))
@@ -1266,11 +1231,8 @@ public final class RateEstimator {
                     // Censored (≈ our pace) or compressed (a drain):
                     // either way it can only prove capacity ≥ itself.
                     stats.censoredSamples += 1
-                    if rate >= pace * Self.stallBurstRateFactor {
-                        // A COMPRESSED drain: a hole just closed, so
-                        // every earlier stretched reading measured the
-                        // hole, not the path. Purge those votes.
-                        recentHonestDeliveries.removeAll()
+                    if rate >= pace * Self.drainRateFactor, !reordering {
+                        trainOutranPace = true
                     }
                 }
             }
@@ -1373,22 +1335,23 @@ public final class RateEstimator {
             return false
         }
         queuingDelayMicroseconds = worstInflation
+        // Whatever a path that is draining stretched, it was not its
+        // speed.
+        if trainOutranPace { recentHonestDeliveries.removeAll() }
         if worstInflation > Self.overuseThresholdMicroseconds {
             if consecutiveInflatedReports == 0 {
                 openInflatedStreak(at: worstInflation, now: now)
             } else {
                 let peak = inflatedStreakPeakMicros ?? worstInflation
-                let drained = worstInflation <= peak / 2
+                let halved = worstInflation <= peak / 2
                     && peak - worstInflation
                         >= Self.overuseThresholdMicroseconds
-                drainedStreakReports = drained ? drainedStreakReports + 1 : 0
-                if drainedStreakReports >= Self.drainCorroborationReports {
-                    // The queue fell to half its peak on consecutive
-                    // reports: the path is outrunning what we offer, so
-                    // the pressure this streak measured is spent. Its
-                    // honest votes were taken inside the hole; a real
-                    // standing queue must persist again, from here, to
-                    // move the rate.
+                if halved || trainOutranPace
+                    && worstInflation <= Self.drainExcuseMicroseconds {
+                    // The queue is draining: the path is outrunning what
+                    // we offer, so the pressure this streak measured is
+                    // spent. A real standing queue must persist again,
+                    // from here, to move the rate.
                     recentHonestDeliveries.removeAll()
                     openInflatedStreak(at: worstInflation, now: now)
                     stats.drainRestarts += 1
@@ -1400,7 +1363,6 @@ public final class RateEstimator {
             return true
         }
         consecutiveInflatedReports = 0
-        drainedStreakReports = 0
         inflatedStreakStartMicros = nil
         inflatedStreakPeakMicros = nil
         inflatedStreakSinceNS = nil
@@ -1427,7 +1389,6 @@ public final class RateEstimator {
         inflatedStreakStartMicros = inflation
         inflatedStreakPeakMicros = inflation
         inflatedStreakSinceNS = now
-        drainedStreakReports = 0
     }
 
     /// Climb needs a delivery train inside `upshiftEvidenceWindowNS`.
@@ -1579,31 +1540,15 @@ public final class RateEstimator {
                 || persisted && (queueGrew || !selfExplaining) {
                 return .overuse
             }
-            noteHeldOveruse(persisted: persisted, now: now)
+            if persisted {
+                stats.selfReferenceHolds += 1
+            } else {
+                stats.fallDeferrals += 1
+            }
         }
         guard loss == .failing else { return nil }
         return lossFraction > Self.lossDownshiftThreshold
             ? .loss : .postFecLoss
-    }
-
-    /// Counts an overuse verdict that did not execute: self-explaining
-    /// pressure, a radio hole whose drain is already in, or pressure still
-    /// short of its persistence.
-    private func noteHeldOveruse(persisted: Bool, now: UInt64) {
-        guard !persisted else {
-            stats.selfReferenceHolds += 1
-            return
-        }
-        let drainOutranPace = lastFullTrainAt.map {
-            now &- $0 <= Self.stallEvidenceWindowNS
-        } ?? false && (lastFullTrainRate ?? 0)
-            >= Double(rateBitsPerSecond) * Self.stallBurstRateFactor
-        if drainOutranPace, let peak = inflatedStreakPeakMicros,
-           peak <= Self.stallGapCeilingMicroseconds {
-            stats.stallHolds += 1
-        } else {
-            stats.fallDeferrals += 1
-        }
     }
 
     /// The belief an overuse fall answers to. Invariant 2: a fresh honest

@@ -935,16 +935,14 @@ static func printSessionBooks(
     \(wire.estimatorStats.dispersionSamplesUnmatched) unmatched; \
     \(wire.estimatorStats.honestSamples) honest / \
     \(wire.estimatorStats.censoredSamples) censored full trains \
-    (\(wire.estimatorStats.stretchedTrainsRecused) hole-recused, \
-    \(wire.estimatorStats.burstGeometryTrainsRecused) burst-recused), \
+    (\(wire.estimatorStats.burstGeometryTrainsRecused) burst-recused), \
     \(wire.estimatorStats.beliefRaises) belief raises / \
     \(wire.estimatorStats.beliefDemotions) demotions), \
     \(wire.estimatorStats.downshifts) downshifts \
     (\(wire.estimatorStats.lossDownshifts) loss, \
     \(wire.estimatorStats.overuseVerdicts) overuse verdicts, \
     \(wire.estimatorStats.selfReferenceHolds) self-ref holds, \
-    \(wire.estimatorStats.stallHolds) stall holds, \
-    \(wire.estimatorStats.fallDeferrals) dwell deferrals, \
+    \(wire.estimatorStats.fallDeferrals) deferrals, \
     \(wire.estimatorStats.drainRestarts) drain restarts, \
     \(wire.estimatorStats.sparseEvidenceHolds) sparse holds), \
     \(wire.estimatorStats.upshifts) upshifts \
