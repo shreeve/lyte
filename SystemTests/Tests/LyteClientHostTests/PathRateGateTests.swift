@@ -370,6 +370,19 @@ final class PathRateGateTests: XCTestCase {
         }
     }
 
+    /// Jitter on top of the clumps makes single trains read a 50 Mbps link
+    /// at 7 to 13. A blip of delay and a little loss cut the rate, but never
+    /// to what those few trains read.
+    func testAFewJitteredTrainsDoNotCrashAFastLink() throws {
+        let path = Self.fastAir.last!
+        for seed: UInt64 in [20, 1, 2] {
+            let outcome = try PathSimulation.run(path, seed: seed)
+            XCTAssertGreaterThanOrEqual(
+                outcome.rates(from: 3, to: 32).min() ?? 0, 20_000_000,
+                outcome.row)
+        }
+    }
+
     /// The climb back from a squeeze behind such a radio waits neither for
     /// one lucky train nor for the slow ones sent before it.
     func testASqueezeBehindClumpsIsReturnedFrom() throws {

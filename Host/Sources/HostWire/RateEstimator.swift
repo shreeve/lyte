@@ -16,10 +16,10 @@
 //     µs − send µs) over the latest reports that together span a report
 //     cadence and `delayFloorSamples` datagrams. A queue delays every
 //     datagram; jitter spares some. The baseline is a 10 s rolling min per
-//     channel and the inflation is the MAX across channels, because
-//     DSCP-aware bottlenecks give audio a fast lane that would mask a
-//     growing video queue. The clock offset cancels; skew is < 1 ms per
-//     window.
+//     channel and the inflation is the MAX across the channels heard
+//     within a report cadence, because DSCP-aware bottlenecks give audio a
+//     fast lane that would mask a growing video queue. The clock offset
+//     cancels; skew is < 1 ms per window.
 //   • LOSS — before FEC: cumulative per-channel ledgers differenced report
 //     to report over a rolling 1 s window. The client's `missing` is net of
 //     late arrivals, so the difference is signed: a reordered datagram adds
@@ -46,9 +46,10 @@
 //       running) falls to 0.85 × min(belief, rate), once loss shows too or
 //       it has stood `beliefDemotionSustainNS`. A queue that is draining
 //       (its delay is a quarter below its peak) starts that clock over; no
-//       train's speed does. Delay that stands flat holds the rate if our own
-//       backlog explains it, or if the air shapes the trains, when it may
-//       be a longer route: then only delay that grows, or passes
+//       train's speed does. Only trains since the clock started say how
+//       fast a queue's path is. Delay that stands flat holds the rate if
+//       our own backlog explains it, or if the air shapes the trains, when
+//       it may be a longer route: then only delay that grows, or passes
 //       `flatDelayExcuseMicroseconds`, is a queue.
 //     - FAILING LOSS falls by half the loss, or ×0.85 if only FEC's
 //       leftovers fail. Once it has failed for `lossOutlastsFallsNS` it is
@@ -616,8 +617,7 @@ public final class RateEstimator {
     /// When the current overuse streak opened.
     private var inflatedStreakSinceNS: UInt64?
     /// The last train that the air shaped, and what such trains say
-    /// together. A queue starts the fit over: what stood before it says
-    /// nothing about it.
+    /// together.
     private var shapedAt: UInt64?
     private var trainFit = TrainFit()
     /// Since when every report has found the loss failing.
@@ -634,6 +634,8 @@ public final class RateEstimator {
     }
     /// Per-channel rolling baselines (see the header).
     private var delayBaselineWindows: [UInt8: [DelaySample]] = [:]
+    /// Each channel's inflation where a report last named it.
+    private var channelInflation: [UInt8: (at: UInt64, micros: Int64)] = [:]
     /// The latest path promotion. A report still in flight describes
     /// datagrams sent on the old path; those samples measure that path
     /// and never seed the new one's baseline, trains or belief.
@@ -932,6 +934,7 @@ public final class RateEstimator {
         pathChangedAtNS = now
         forgetPathEvidence(belief: rateBitsPerSecond)
         delayBaselineWindows.removeAll(keepingCapacity: true)
+        channelInflation.removeAll(keepingCapacity: true)
         consecutiveInflatedReports = 0
         inflatedStreakStartMicros = nil
         inflatedStreakPeakMicros = nil
@@ -1412,7 +1415,6 @@ public final class RateEstimator {
             // path), but nothing new fires.
             return false
         }
-        var worstInflation: Int64 = 0
         var haveBaseline = false
         var perChannel: [UInt8: DelaySample] = [:]
         for sample in matched {
@@ -1449,15 +1451,19 @@ public final class RateEstimator {
             haveBaseline = true
             let floor = delayFloor(channel: channel, now: now)
                 ?? report.minDelayMicros
-            let inflation = saturatingDifference(
-                floor, min(baseline, floor))
-            worstInflation = max(worstInflation, inflation)
+            channelInflation[channel] = (at: now, micros: saturatingDifference(
+                floor, min(baseline, floor)))
         }
         guard haveBaseline else {
             queuingDelayMicroseconds = 0
             consecutiveInflatedReports = 0
             inflatedStreakSinceNS = nil
             return false
+        }
+        // A report that names one channel does not silence another heard
+        // from a moment ago.
+        let worstInflation = channelInflation.values.reduce(0) {
+            now &- $1.at < Self.delayFloorSpanNS ? max($0, $1.micros) : $0
         }
         queuingDelayMicroseconds = worstInflation
         if worstInflation > Self.overuseThresholdMicroseconds {
@@ -1473,7 +1479,6 @@ public final class RateEstimator {
                     // we offer, so the pressure this streak measured is
                     // spent. A real standing queue must persist again,
                     // from here, to move the rate.
-                    recentHonestDeliveries.removeAll()
                     openInflatedStreak(at: worstInflation, now: now)
                     stats.drainRestarts += 1
                 } else {
@@ -1511,11 +1516,13 @@ public final class RateEstimator {
         return floor
     }
 
-    /// Starts the standing queue's clock at this report.
+    /// Starts the standing queue's clock at this report. What trains said
+    /// before it says nothing about it.
     private func openInflatedStreak(at inflation: Int64, now: UInt64) {
         inflatedStreakStartMicros = inflation
         inflatedStreakPeakMicros = inflation
         inflatedStreakSinceNS = now
+        recentHonestDeliveries.removeAll()
         trainFit.removeAll()
     }
 

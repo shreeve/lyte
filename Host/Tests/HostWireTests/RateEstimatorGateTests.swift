@@ -316,6 +316,56 @@ final class RateEstimatorGateTests: XCTestCase {
         return (estimator.rateBitsPerSecond, highest)
     }
 
+    /// A NACK draws a report with one audio datagram in it, a millisecond
+    /// after one full of video. Audio is sparse, so its own floor reaches
+    /// back to when the queue was shorter. That is not the queue draining:
+    /// it still falls on time, and to what the trains measured.
+    func testALoneAudioReportDoesNotHideAGrowingQueue() {
+        let estimator = makeEstimator { $0.ceilingBitsPerSecond = 50_000_000 }
+        var now: UInt64 = 1_000 * Self.ms
+        var clientMicros: UInt64 = 1_000_000
+        var videoSeq = 0
+        var audioSeq = 0
+        func audio(
+            _ count: Int, delay: UInt64
+        ) -> [FeedbackReport.Dispersion.Sample] {
+            defer { audioSeq += count }
+            return train(
+                estimator, seqStart: audioSeq, count: count, bytes: 131,
+                channel: .audio, sendStartNS: now - 12 * Self.ms,
+                sendSpacingNS: 5 * Self.ms,
+                bottleneckBitsPerSecond: 131 * 8 / 0.005,
+                extraDelayMicros: delay)
+        }
+        func beat(mbps: Double, delay: UInt64) {
+            now += 25 * Self.ms
+            clientMicros += 25_000
+            let video = train(
+                estimator, seqStart: videoSeq, count: 12,
+                sendStartNS: now - 3 * Self.ms,
+                bottleneckBitsPerSecond: mbps * 1e6, extraDelayMicros: delay)
+            videoSeq += 12
+            _ = estimator.ingest(
+                report(samples: video + audio(3, delay: delay),
+                       clientMicros: clientMicros),
+                now: now, inRecovery: false)
+            now += Self.ms
+            clientMicros += 1_000
+            _ = estimator.ingest(
+                report(samples: audio(1, delay: delay),
+                       clientMicros: clientMicros),
+                now: now, inRecovery: false)
+        }
+        for _ in 0..<40 { beat(mbps: 50, delay: 0) }
+        XCTAssertEqual(estimator.rateBitsPerSecond, 50_000_000)
+        let opened = now
+        for step in 1...40 where estimator.rateBitsPerSecond == 50_000_000 {
+            beat(mbps: 8, delay: min(UInt64(step) * 33_000, 231_000))
+        }
+        XCTAssertLessThanOrEqual(now - opened, 600 * Self.ms)
+        XCTAssertLessThanOrEqual(estimator.rateBitsPerSecond, 8_000_000)
+    }
+
     func testUniformlySlowTrainStillVotesHonest() {
         // The guard's other edge: a genuinely slow path stretches every
         // gap alike (max gap ≈ 1/(n−1) of the span) — that reading is

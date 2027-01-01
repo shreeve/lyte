@@ -61,7 +61,7 @@ live state: [HANDOFF.md](HANDOFF.md).
   and the ceiling.
 - **Clumps with heavy jitter.** With 20 ms of jitter on top of an access
   point's 8 ms clumps, a fast link still falls about ten times in 30 s and a
-  20 Mbps link still settles near 32 (`PathRateGateTests`, the two "0–20 ms
+  20 Mbps link still settles near 33 (`PathRateGateTests`, the two "0–20 ms
   jitter" rows). A report then ends inside most frames, and late shards
   count as lost. Record one on pup's Wi-Fi before tuning for it.
 - **The encoder follows a recovery late.** After a squeeze the rate is back
