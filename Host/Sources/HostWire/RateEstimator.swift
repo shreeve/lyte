@@ -210,29 +210,17 @@ extension RateEstimator {
     /// verdict itself: one lucky report minimum is not a trend.
     static let drainCorroborationReports: Int = 2
 
-    /// Pre-FEC loss fraction below which the window reads clean.
+    /// Where `LossVerdict` draws its lines: on loss before FEC…
     static let lossCleanThreshold: Double = 0.02
-
-    /// Pre-FEC loss fraction below which the rate may still climb, at the
-    /// ordinary budget, while FEC hides the loss (post-FEC at or below
-    /// `postFecCleanThreshold`) and delay is flat.
     static let lossClimbThreshold: Double = 0.05
-
-    /// Pre-FEC loss fraction above which the rate falls ×(1 − loss/2).
-    /// Between the two thresholds the rate HOLDS (FEC absorbs it).
     static let lossDownshiftThreshold: Double = 0.10
+    /// …and on what FEC left (shards asked for over video datagrams
+    /// attempted). The FEC regime steps on these two as well.
+    static let postFecCleanThreshold: Double = 0.005
+    static let postFecDownshiftThreshold: Double = 0.02
 
     /// The loss accounting window.
     static let lossWindowNS: UInt64 = 1_000_000_000
-
-    /// Post-FEC loss fraction (NACKed shards / video datagrams
-    /// attempted, over `lossWindowNS`) above which rung 3 fires: a
-    /// downshift plus an FEC regime step up.
-    static let postFecDownshiftThreshold: Double = 0.02
-
-    /// Post-FEC loss below which the window reads clean for the regime
-    /// ladder and lastGoodRate.
-    static let postFecCleanThreshold: Double = 0.005
 
     /// How long post-FEC loss must sit below `postFecCleanThreshold`
     /// before the regime steps back down to clean.
@@ -300,6 +288,39 @@ extension RateEstimator {
     /// wire rate (131 B × 300/s ≈ 315 kbps at defaults) and control.
     public static let audioReserveBitsPerSecond: Int = 320_000
     public static let controlReserveBitsPerSecond: Int = 500_000
+}
+
+/// What the last second's loss says about the path, mildest first. Every
+/// rule that looks at loss asks this.
+enum LossVerdict: Int, Comparable {
+    /// Under 2% lost, and FEC repaired it.
+    case clean
+    /// Under 2% lost, and a little of it got past FEC: what a hole that
+    /// just closed leaves behind.
+    case echo
+    /// Under 5% lost, and FEC repaired it: the path's nature, which a
+    /// slower rate would not change. The rate may climb.
+    case coping
+    /// More than that: the rate holds.
+    case strained
+    /// Over 10% lost, or over 2% past FEC: the rate falls.
+    case failing
+
+    init(beforeFec: Double, pastFec: Double) {
+        if beforeFec > RateEstimator.lossDownshiftThreshold
+            || pastFec > RateEstimator.postFecDownshiftThreshold {
+            self = .failing
+        } else if beforeFec < RateEstimator.lossCleanThreshold {
+            self = pastFec <= RateEstimator.postFecCleanThreshold
+                ? .clean : .echo
+        } else {
+            self = beforeFec < RateEstimator.lossClimbThreshold
+                && pastFec <= RateEstimator.postFecCleanThreshold
+                ? .coping : .strained
+        }
+    }
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 }
 
 /// What one ingested report did to the estimate — the session applies
@@ -616,8 +637,7 @@ public final class RateEstimator {
     /// shards enter, so what is sent in the window bounds it.
     private var arrivedShards:
         [UInt32: (at: UInt64, shards: Set<UInt8>, parityShards: Int)] = [:]
-    /// The last instant post-FEC loss sat at or above the clean
-    /// threshold (or a NACK arrived) — the step-down hold's anchor.
+    /// The last instant post-FEC loss sat above the clean threshold (or a NACK arrived) — the step-down hold's anchor.
     private var lastPostFecEvidenceAt: UInt64?
 
     // MARK: Control-law state
@@ -727,12 +747,12 @@ public final class RateEstimator {
 
         let lossFraction = currentLossFraction()
         let postFecLossFraction = currentPostFecLossFraction()
+        let loss = LossVerdict(
+            beforeFec: lossFraction, pastFec: postFecLossFraction)
         let overuse = inflated
             && consecutiveInflatedReports >= Self.overuseConsecutiveReports
         if overuse { stats.overuseVerdicts += 1 }
-        if consecutiveInflatedReports > 0
-            || lossFraction >= Self.lossCleanThreshold
-            || postFecLossFraction > Self.postFecCleanThreshold {
+        if consecutiveInflatedReports > 0 || loss > .clean {
             cleanSinceNS = now
             cleanDatagrams = 0
         } else {
@@ -742,6 +762,7 @@ public final class RateEstimator {
         let oldRate = rateBitsPerSecond
         let change = applyControlLaw(
             overuse: overuse,
+            loss: loss,
             lossFraction: lossFraction,
             postFecLossFraction: postFecLossFraction,
             pacerBacklogBytes: pacerBacklogBytes,
@@ -1489,6 +1510,7 @@ public final class RateEstimator {
 
     private func applyControlLaw(
         overuse: Bool,
+        loss: LossVerdict,
         lossFraction: Double,
         postFecLossFraction: Double,
         pacerBacklogBytes: Int,
@@ -1531,12 +1553,10 @@ public final class RateEstimator {
             let belief = beliefBits ?? Double(rateBitsPerSecond)
             let honestLow = honestMedian.map { $0 < belief } ?? false
             let selfExplaining = backlogStanding && honestMedian == nil
-            // Instant corroboration: pre-FEC loss past the clean band,
-            // or post-FEC past rung 3. Milder post-FEC waits for
-            // persistence: a closed hole echoes a percent or two of
-            // NACKs for frames that already drained.
-            let instant = lossFraction >= Self.lossCleanThreshold
-                || postFecLossFraction > Self.postFecDownshiftThreshold
+            // Loss corroborates at once, but for an echo: a hole that
+            // just closed leaves a percent or two of NACKs for frames
+            // that already drained.
+            let instant = loss >= .coping
             let persisted = restored
                 || now &- (inflatedStreakSinceNS ?? now)
                     >= Self.beliefDemotionSustainNS
@@ -1621,7 +1641,8 @@ public final class RateEstimator {
             }
         }
 
-        if lossFraction > Self.lossDownshiftThreshold
+        let lossFails = loss == .failing || (restored && loss > .clean)
+        if lossFails, lossFraction > Self.lossDownshiftThreshold
             || (restored && lossFraction >= Self.lossCleanThreshold),
            downshiftAllowed {
             guard fallEvidence else {
@@ -1638,9 +1659,7 @@ public final class RateEstimator {
             return .loss
         }
 
-        if postFecLossFraction > Self.postFecDownshiftThreshold
-            || (restored && postFecLossFraction > Self.postFecCleanThreshold),
-           downshiftAllowed {
+        if lossFails, downshiftAllowed {
             guard fallEvidence else {
                 stats.sparseEvidenceHolds += 1
                 lastAdjustAt = now
@@ -1654,10 +1673,7 @@ public final class RateEstimator {
             return .postFecLoss
         }
 
-        // Only the stricter post-FEC clean column updates lastGoodRate;
-        // mild NACK echo may still climb below.
-        if !overuse, lossFraction < Self.lossCleanThreshold,
-           postFecLossFraction <= Self.postFecCleanThreshold {
+        if !overuse, loss == .clean {
             lastGoodRate = rateBitsPerSecond
         }
 
@@ -1670,15 +1686,8 @@ public final class RateEstimator {
                 max(config.floorBitsPerSecond,
                     Int($0 * Self.probeHeadroomFactor)))
         } ?? config.ceilingBitsPerSecond
-        let mildPostFec = postFecLossFraction > Self.postFecCleanThreshold
-            && postFecLossFraction <= Self.postFecDownshiftThreshold
-        let lossClean = lossFraction < Self.lossCleanThreshold
-        let lossCoped = lossClean
-            ? postFecLossFraction <= Self.postFecDownshiftThreshold
-            : lossFraction < Self.lossClimbThreshold
-                && postFecLossFraction <= Self.postFecCleanThreshold
         guard rateBitsPerSecond < probeCeiling,
-              !overuse, lossCoped,
+              !overuse, loss <= .coping,
               let deliveredAt = lastDeliveryAt,
               now &- deliveredAt <= Self.upshiftEvidenceWindowNS,
               lastDownshiftAt.map({
@@ -1698,7 +1707,8 @@ public final class RateEstimator {
         }
         let elapsedSeconds = Double(now &- lastAdjustAt) / 1e9
         guard elapsedSeconds > 0 else { return nil }
-        let recoveryTarget = lossClean ? activeRecoveryTarget(now: now) : nil
+        let recoveryTarget = loss < .coping
+            ? activeRecoveryTarget(now: now) : nil
         let gain = recoveryTarget == nil
             ? Self.upshiftPerSecond : Self.recoveryUpshiftPerSecond
         let factor = 1 + gain * min(elapsedSeconds, 1)
@@ -1716,7 +1726,7 @@ public final class RateEstimator {
         rateBitsPerSecond = clamp(min(wanted, probeCeiling))
         lastAdjustAt = now
         stats.upshifts += 1
-        if mildPostFec { stats.upshiftsUnderMildPostFec += 1 }
+        if loss == .echo { stats.upshiftsUnderMildPostFec += 1 }
         return .evidence
     }
 
@@ -1817,7 +1827,7 @@ public final class RateEstimator {
     private func stepRegime(
         postFecLossFraction: Double, sawNacks: Bool, now: UInt64
     ) -> FecRegime? {
-        if sawNacks || postFecLossFraction >= Self.postFecCleanThreshold {
+        if sawNacks || postFecLossFraction > Self.postFecCleanThreshold {
             lastPostFecEvidenceAt = now
         }
         switch fecRegime {
@@ -1831,7 +1841,7 @@ public final class RateEstimator {
             // Every fresh NACK re-anchors the step-down hold.
             guard let lastEvidence = lastPostFecEvidenceAt,
                   now &- lastEvidence >= Self.regimeStepDownHoldNS,
-                  postFecLossFraction < Self.postFecCleanThreshold
+                  postFecLossFraction <= Self.postFecCleanThreshold
             else { return nil }
             fecRegime = .clean
             stats.regimeSteps += 1
