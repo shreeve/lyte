@@ -64,6 +64,7 @@ Iterate with `--filter <TestClass>`. Environment knobs read by the suites:
 | `LYTE_ARQ_TRIALS` | Seeded ARQ simulation trials (default 2,000; `25000` or more for the long form, which the pup gate runs in release) |
 | `LYTE_ARQ_SEED` | Replay one ARQ simulation seed |
 | `LYTE_BULK_SEED` | Run the lossy bulk-transfer test on this one seed instead of its three defaults |
+| `LYTE_PATH_TABLE=1` | Print how a whole session settles on every simulated network in `PathRateGateTests` (SystemTests); `LYTE_PATH_ONLY` picks rows by name, `LYTE_PATH_SEED` another run, and `LYTE_PATH_TRACE=1` adds the rate every half second |
 | `LYTE_HARDWARE_TESTS=1` | Run tests that use real machine hardware (today: the audio route-change test, which plays through the real output device); skipped otherwise. `LYTE_HARDWARE_TESTS=1 Scripts/CI/test-all-macos.sh` is the owner's-Mac leg |
 
 ### Test equipment

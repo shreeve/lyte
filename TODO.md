@@ -52,6 +52,15 @@ live state: [HANDOFF.md](HANDOFF.md).
   one priority-inheriting lock. Direction: a single-owner sender thread
   that alone touches `Session`, with capture, audio and shell work posted
   through mailboxes.
+- **Simplify the rate control, then prove it.** `RateEstimator` has grown
+  about forty constants and several rules that exist to doubt its own
+  signals. With loss, late shards and the delay floor measured correctly,
+  many overlap. Simplify it one rule at a time under `PathRateGateTests`,
+  then prove of the simpler version in `lean/`, under stated assumptions
+  about the network: the rate climbs back within a bounded time when delay
+  is flat and repair is coping; a standing queue cuts it within a bounded
+  time; jitter within a stated bound never cuts it; and it stays between
+  the floor and the ceiling.
 - **Repair budget.** The client asks for a lost shard while the frame is
   under 250 ms old, but the host repairs only within about 75 ms of sending
   it, so most asks are refused: 178 of 201 in pup's log from September to
