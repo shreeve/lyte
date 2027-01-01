@@ -623,20 +623,25 @@ public final class RateEstimator {
 
     // MARK: Post-FEC (NACK) state
 
-    private struct PostFecSample {
+    /// What the client said of one frame's shards, in whatever order the
+    /// network delivered it.
+    private struct FrameBook {
+        /// The latest word on the frame, and when it was first asked for.
         var at: UInt64
-        var frame: UInt32
-        var shardCount: Int
+        var askedAt: UInt64?
+        var asked: Set<UInt8> = []
+        var arrived: Set<UInt8> = []
+        var parityShards = 0
+
+        /// Shards asked for that never came. A frame missing no more than
+        /// its parity was completed by FEC and lost nothing.
+        var lost: Int {
+            let missing = asked.subtracting(arrived).count
+            return missing > parityShards ? missing : 0
+        }
     }
-    private var postFecWindow: [PostFecSample] = []
-    /// (frame << 8 | shard) → last counted instant: the same shard
-    /// re-NACKed across reports inside the window counts once.
-    private var recentNackShards: [UInt64: UInt64] = [:]
-    /// Each frame's shards reported arriving, within `lossWindowNS` of the
-    /// last: the network may deliver that report before the NACK. Only sent
-    /// shards enter, so what is sent in the window bounds it.
-    private var arrivedShards:
-        [UInt32: (at: UInt64, shards: Set<UInt8>, parityShards: Int)] = [:]
+    /// The frames heard of inside `lossWindowNS`.
+    private var frameBooks: [UInt32: FrameBook] = [:]
     /// The last instant post-FEC loss sat above the clean threshold (or a NACK arrived) — the step-down hold's anchor.
     private var lastPostFecEvidenceAt: UInt64?
 
@@ -746,7 +751,7 @@ public final class RateEstimator {
         enforceEvidenceCaps()
 
         let lossFraction = currentLossFraction()
-        let postFecLossFraction = currentPostFecLossFraction()
+        let postFecLossFraction = currentPostFecLossFraction(now: now)
         let loss = LossVerdict(
             beforeFec: lossFraction, pastFec: postFecLossFraction)
         let overuse = inflated
@@ -810,12 +815,11 @@ public final class RateEstimator {
     static let lossSampleCap = 256
     static let delaySampleCapPerChannel = 1_024
     static let deliverySampleCap = 2_048
-    static let nackShardMemoryCap = 4_096
+    static let frameBookCap = 256
 
     /// Evidence entries retained across every window (test seam).
     @_spi(Testing) public var retainedEvidenceCount: Int {
-        lossWindow.count + postFecWindow.count + deliveryWindow.count
-            + recentNackShards.count
+        lossWindow.count + frameBooks.count + deliveryWindow.count
             + delayBaselineWindows.values.reduce(0) { $0 + $1.count }
     }
 
@@ -823,8 +827,12 @@ public final class RateEstimator {
         if lossWindow.count > Self.lossSampleCap {
             lossWindow.removeFirst(lossWindow.count - Self.lossSampleCap)
         }
-        if postFecWindow.count > Self.lossSampleCap {
-            postFecWindow.removeFirst(postFecWindow.count - Self.lossSampleCap)
+        if frameBooks.count > Self.frameBookCap {
+            let oldest = frameBooks.sorted { $0.value.at < $1.value.at }
+            for (frame, _) in oldest.prefix(
+                frameBooks.count - Self.frameBookCap) {
+                frameBooks.removeValue(forKey: frame)
+            }
         }
         if deliveryWindow.count > Self.deliverySampleCap {
             deliveryWindow.removeFirst(
@@ -839,11 +847,6 @@ public final class RateEstimator {
                 delayBaselineWindows.values[index].removeFirst(excess)
             }
             index = delayBaselineWindows.values.index(after: index)
-        }
-        // Dedupe memory only: forgetting it can double-count a re-NACK,
-        // never miss a fresh one.
-        if recentNackShards.count > Self.nackShardMemoryCap {
-            recentNackShards.removeAll(keepingCapacity: true)
         }
     }
 
@@ -1014,15 +1017,9 @@ public final class RateEstimator {
         lossWindow.removeAll {
             now &- $0.at > Self.lossWindowNS
         }
-        postFecWindow.removeAll {
-            now &- $0.at > Self.lossWindowNS
-        }
-        for (key, at) in recentNackShards where now &- at > Self.lossWindowNS {
-            recentNackShards.removeValue(forKey: key)
-        }
-        for (frame, arrived) in arrivedShards
-        where now &- arrived.at > Self.lossWindowNS {
-            arrivedShards.removeValue(forKey: frame)
+        for (frame, book) in frameBooks
+        where now &- book.at > Self.lossWindowNS {
+            frameBooks.removeValue(forKey: frame)
         }
         recentHonestDeliveries.removeAll {
             now &- $0.at > Self.honestVoteWindowNS
@@ -1093,11 +1090,9 @@ public final class RateEstimator {
         return redeemed
     }
 
-    /// Counts the report's NACK section into the post-FEC window:
-    /// distinct (frame, shard) pairs, deduped across reports inside the
-    /// window (a re-NACK is the client insisting, not new loss).
-    /// Frames in `recusedFrames` contribute nothing: their NACKs measure
-    /// our drain speed, not the path.
+    /// Enters the report's NACK section in the frame books and returns how
+    /// many more shards it made lost. Frames in `recusedFrames` contribute
+    /// nothing: their NACKs measure our drain speed, not the path.
     private func absorbNacks(
         _ report: FeedbackReport, recusedFrames: Set<UInt32>, now: UInt64
     ) -> Int {
@@ -1107,59 +1102,35 @@ public final class RateEstimator {
                 stats.nackShardsRecused += nack.missingShards.count
                 continue
             }
-            var fresh = 0
-            let arrived = arrivedShards[nack.frame.rawValue]
-            let lost = nack.missingShards.filter {
-                arrived?.shards.contains($0) != true
+            var book = frameBooks[nack.frame.rawValue] ?? FrameBook(at: now)
+            let before = book.lost
+            for shard in nack.missingShards
+            where book.asked.insert(shard).inserted
+                && book.arrived.contains(shard) {
+                stats.nackShardsLate += 1
             }
-            stats.nackShardsLate += nack.missingShards.count - lost.count
-            if let arrived, lost.count < nack.missingShards.count,
-               lost.count <= arrived.parityShards {
-                continue
-            }
-            for shard in lost {
-                let key = Self.nackKey(nack.frame.rawValue, shard)
-                if recentNackShards[key] == nil { fresh += 1 }
-                recentNackShards[key] = now
-            }
-            if fresh > 0 {
-                postFecWindow.append(PostFecSample(
-                    at: now, frame: nack.frame.rawValue, shardCount: fresh))
-                total += fresh
-            }
+            book.at = now
+            book.askedAt = book.askedAt ?? now
+            frameBooks[nack.frame.rawValue] = book
+            total += book.lost - before
         }
         stats.nackShardsCounted += total
         return total
     }
 
-    private static func nackKey(_ frame: UInt32, _ shard: UInt8) -> UInt64 {
-        UInt64(frame) << 8 | UInt64(shard)
-    }
-
-    /// An original shard arrived. If the client had asked for it, it was
-    /// late, not lost; and once its frame is missing no more than its
-    /// parity, FEC completed the frame and none of its asks were loss.
+    /// An original shard arrived. If the client asked for it, before or
+    /// after, it was late, not lost.
     private func absorbArrivedShard(
         frame: UInt32, shard: SentShard, now: UInt64
     ) {
-        arrivedShards[
-            frame, default: (now, [], shard.parityShards)
-        ].shards.insert(shard.index)
-        arrivedShards[frame]?.at = now
-        guard recentNackShards.removeValue(
-            forKey: Self.nackKey(frame, shard.index)) != nil,
-            let asked = postFecWindow.lastIndex(where: {
-                $0.frame == frame && $0.shardCount > 0
-            })
-        else { return }
-        postFecWindow[asked].shardCount -= 1
-        stats.nackShardsLate += 1
-        let missing = postFecWindow.reduce(0) {
-            $0 + ($1.frame == frame ? $1.shardCount : 0)
+        var book = frameBooks.removeValue(forKey: frame) ?? FrameBook(at: now)
+        book.at = now
+        book.parityShards = shard.parityShards
+        if book.arrived.insert(shard.index).inserted,
+           book.asked.contains(shard.index) {
+            stats.nackShardsLate += 1
         }
-        if missing <= shard.parityShards {
-            postFecWindow.removeAll { $0.frame == frame }
-        }
+        frameBooks[frame] = book
     }
 
     private func currentLossFraction() -> Double {
@@ -1179,8 +1150,12 @@ public final class RateEstimator {
     /// NACKed shards over video datagrams attempted, both windowed.
     /// With no attempt evidence the fraction is unknown and reads 0: a
     /// NACK alone is no denominator. It saturates at 1.
-    private func currentPostFecLossFraction() -> Double {
-        let nacked = postFecWindow.reduce(0) { $0 + $1.shardCount }
+    private func currentPostFecLossFraction(now: UInt64) -> Double {
+        let nacked = frameBooks.values.reduce(0) {
+            guard let askedAt = $1.askedAt,
+                  now &- askedAt <= Self.lossWindowNS else { return $0 }
+            return $0 + $1.lost
+        }
         guard nacked > 0 else { return 0 }
         let attempted = lossWindow.reduce(0) { $0 + $1.videoAttempted }
         guard attempted > 0 else { return 0 }
