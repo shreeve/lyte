@@ -1610,18 +1610,18 @@ final class RateEstimatorGateTests: XCTestCase {
 
         // The dwell, echoing as one 2-shard NACK: 2 / ~4,800 attempted
         // ≈ 0.04% post-FEC — deep inside the clean column.
-        received += 400
+        received += 398
         XCTAssertNil(driver.beat(
             bottleneckMbps: 200,
             extraDelayMicros: 80_000,
-            channels: lossLedger(received: received, missing: 0),
+            channels: lossLedger(received: received, missing: 2),
             nacks: [try FeedbackReport.NackEntry( frame: FrameNumber(rawValue: 7), missingShards: [3, 4] )]
         ).newRateBitsPerSecond)
         received += 400
         let verdict = driver.beat(
             bottleneckMbps: 200,
             extraDelayMicros: 80_000,
-            channels: lossLedger(received: received, missing: 0)
+            channels: lossLedger(received: received, missing: 2)
         )
         XCTAssertTrue(verdict.overuse)
         XCTAssertNil(verdict.newRateBitsPerSecond,
@@ -1983,10 +1983,10 @@ final class RateEstimatorGateTests: XCTestCase {
         // The same storm against frames the pacer has long released:
         // honest path evidence — rung 3 bites and the regime steps.
         driver.now += 500 * Self.ms; driver.clientMicros += 500_000
-        received += 400
+        received += 4_000 - 6 * 31
         let honest = estimator.ingest(
             report(samples: [], clientMicros: driver.clientMicros,
-                   channels: lossLedger(received: received, missing: 0),
+                   channels: lossLedger(received: received, missing: 6 * 31),
                    nacks: try storm(200..<206)),
             now: driver.now, inRecovery: false
         )
@@ -2092,11 +2092,11 @@ final class RateEstimatorGateTests: XCTestCase {
                 missingShards: Array(0...30)
             )
         }
-        received += 1_200
+        received += 1_200 - 4 * 31
         XCTAssertNil(driver.beat(
             bottleneckMbps: 20,
             extraDelayMicros: 60_000,
-            channels: lossLedger(received: received, missing: 0),
+            channels: lossLedger(received: received, missing: 4 * 31),
             nacks: echo
         ).newRateBitsPerSecond)
 
@@ -2108,7 +2108,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let verdict = driver.beat(
                 bottleneckMbps: 20,
                 extraDelayMicros: 60_000,
-                channels: lossLedger(received: received, missing: 0)
+                channels: lossLedger(received: received, missing: 4 * 31)
             )
             XCTAssertNil(verdict.newRateBitsPerSecond,
                 "a sub-rung-3 NACK echo is a shadow, not instant corroboration")
@@ -2120,7 +2120,7 @@ final class RateEstimatorGateTests: XCTestCase {
         var verdict = driver.beat(
             bottleneckMbps: 20,
             extraDelayMicros: 60_000,
-            channels: lossLedger(received: received, missing: 0)
+            channels: lossLedger(received: received, missing: 4 * 31)
         )
         var beats = 0
         while verdict.newRateBitsPerSecond == nil, beats < 20 {
@@ -2128,7 +2128,7 @@ final class RateEstimatorGateTests: XCTestCase {
             verdict = driver.beat(
                 bottleneckMbps: 20,
                 extraDelayMicros: 60_000,
-                channels: lossLedger(received: received, missing: 0)
+                channels: lossLedger(received: received, missing: 4 * 31)
             )
             beats += 1
         }
@@ -2169,12 +2169,14 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertLessThan(settlePoint, startRate + 250_000,
             "prime must stay near the depressed settle, not race the ceiling")
 
-        // Continuous ~1% post-FEC residual with clean pre-FEC ledgers:
-        // 12 fresh NACK shards against ~1,200 attempted per beat.
+        // Continuous ~1% post-FEC residual, and no other loss: 12 fresh
+        // NACK shards, all missing, against 1,200 attempted per beat.
+        var missing: UInt32 = 0
         var climbs = 0
         let mildBefore = estimator.stats.upshiftsUnderMildPostFec
         for _ in 0..<160 {
-            received += 1_200
+            received += 1_188
+            missing += 12
             let residual = try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: frame),
                 missingShards: Array(0..<12)
@@ -2183,7 +2185,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let before = estimator.rateBitsPerSecond
             let verdict = driver.beat(
                 bottleneckMbps: Double(before) / 1e6,
-                channels: lossLedger(received: received, missing: 0),
+                channels: lossLedger(received: received, missing: missing),
                 nacks: [residual]
             )
             XCTAssertNotEqual(verdict.change, .postFecLoss,
@@ -2278,7 +2280,8 @@ final class RateEstimatorGateTests: XCTestCase {
         let beforeFall = estimator.rateBitsPerSecond
 
         // ~5% post-FEC: well past rung 3 against the rolling attempts.
-        received += 400
+        received += 400 - 80
+        var missing: UInt32 = 80
         let heavy = try (0..<4).map {
             try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: frame &+ UInt32($0)),
@@ -2287,7 +2290,7 @@ final class RateEstimatorGateTests: XCTestCase {
         }
         let fall = driver.beat(
             bottleneckMbps: 6,
-            channels: lossLedger(received: received, missing: 0),
+            channels: lossLedger(received: received, missing: missing),
             nacks: heavy
         )
         XCTAssertEqual(fall.change, .postFecLoss)
@@ -2296,7 +2299,8 @@ final class RateEstimatorGateTests: XCTestCase {
         let rateAfterFall = estimator.rateBitsPerSecond
         var climbs = 0
         for _ in 0..<40 {
-            received += 400
+            received += 380
+            missing += 20
             let keepHeavy = try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: frame),
                 missingShards: Array(0..<20)
@@ -2305,7 +2309,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let before = estimator.rateBitsPerSecond
             let verdict = driver.beat(
                 bottleneckMbps: Double(max(before, 2_000_000)) / 1e6,
-                channels: lossLedger(received: received, missing: 0),
+                channels: lossLedger(received: received, missing: missing),
                 nacks: [keepHeavy]
             )
             if let rate = verdict.newRateBitsPerSecond, rate > before {
@@ -2672,7 +2676,7 @@ final class RateEstimatorGateTests: XCTestCase {
         let verdict = estimator.ingest(
             report(
                 samples: [], clientMicros: 2_000,
-                channels: lossLedger(received: 1_100, missing: 0),
+                channels: lossLedger(received: 1_097, missing: 3),
                 nacks: [nack]),
             now: 2 * Self.ms, inRecovery: false)
 

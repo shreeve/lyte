@@ -6,79 +6,68 @@
 //   • SEND LEDGER — (channel, seq) → (send instant, wire bytes, delivery
 //     frame, pace at release), recorded as the pacer releases each
 //     datagram; dispersion samples name (channel, seq) to match it.
-//   • DELIVERY RATE — matched samples split per CHANNEL, then per fresh-
-//     video FRAME, then into trains by send spacing. Audio cadence and
-//     repairs never bridge video shards into a synthetic low-capacity
-//     train and never vote on capacity (they still feed delay). A train
-//     of ≥3 packets yields (bytes behind the first arrival) / (arrival
-//     span) into a 10 s windowed MAX (BBR's shape); trains shorter than
-//     `minTrainPackets` weigh ×0.5. Client decimation only drops interior
+//   • TRAINS — matched samples split per CHANNEL, then per fresh-video
+//     FRAME, then by send spacing. Audio cadence and repairs never bridge
+//     video shards into a synthetic slow train. A train of ≥3 datagrams
+//     yields (bytes behind the first arrival) / (arrival span); one of
+//     `minTrainPackets` is FULL. Client decimation only drops interior
 //     samples, so the measurement errs low.
 //   • QUEUING DELAY — per channel, the delay floor: the minimum (arrival
 //     µs − send µs) over the latest reports that together span a report
 //     cadence and `delayFloorSamples` datagrams. A queue delays every
 //     datagram; jitter spares some. The baseline is a 10 s rolling min per
-//     channel and the inflation is the MAX across channels. Per channel because
+//     channel and the inflation is the MAX across channels, because
 //     DSCP-aware bottlenecks give audio a fast lane that would mask a
 //     growing video queue. The clock offset cancels; skew is < 1 ms per
 //     window.
-//   • LOSS — cumulative per-channel ledgers differenced report to report
-//     over a rolling 1 s window (pre-FEC). The client's `missing` is net
-//     of late arrivals, so the difference is signed: a reordered datagram
-//     adds one where its gap showed and takes it back where it landed. POST-FEC LOSS — deduped
-//     (frame, shard) NACKs over the same window against video datagrams
-//     attempted; > 2% is rung 3. A NACKed shard the client also reports
-//     arriving was late, not lost, and a frame left missing no more than
-//     its parity was completed by FEC: neither counts.
-//   • CONTROL LAW — the verdicts decide WHEN; the CAPACITY BELIEF decides
-//     WHERE:
-//     - overuse (inflation > threshold on consecutive reports) falls to
-//       clamp(min(0.85 × belief, 0.85 × rate)) under the HONESTY LAW in
-//       `applyControlLaw`; at most one fall per 500 ms;
-//     - pre-FEC loss < 2% is clean, 2–10% HOLDS (FEC parity's band),
-//       > 10% falls ×(1 − loss/2);
-//     - post-FEC loss > 2% falls ×0.85 (not held: FEC did not absorb it);
-//     - rises need fresh delivery evidence, post-FEC ≤ 2% with pre-FEC
-//       < 2%, or post-FEC in its clean column with pre-FEC < 5% (loss FEC
-//       hides is the path's nature; a link that drops when overdriven
-//       stops the climb there), 1 s after any fall: ≤10%/s toward the PROBE ceiling
-//       min(ceiling, belief × probeHeadroomFactor) — or, while the rate
-//       sits under 90% of what it was before a standing queue cut it,
-//       `recoveryUpshiftPerSecond` back toward it. A crash (belief
-//       demoted below half the rate) arms no probe cadence: it located
-//       no wall. The probe ceiling still bounds every step to what
-//       the latest trains proved, so a path that stayed low parks the
-//       climb exactly as before. The rate may sit
-//       above the delivery max: paced sends self-limit the measurement
-//       to ≈ the rate, so a max-derived cap would spiral to the floor.
-//       Only post-FEC < 0.5% (the clean column) updates lastGoodRate;
-//     - falls also need fresh delivery evidence OR standing pacer backlog;
-//       sparse keepalive (neither) freezes rather than ratcheting down,
-//       since the host never pads traffic just to probe.
+//   • LOSS — before FEC: cumulative per-channel ledgers differenced report
+//     to report over a rolling 1 s window. The client's `missing` is net of
+//     late arrivals, so the difference is signed: a reordered datagram adds
+//     one where its gap showed and takes it back where it landed. Past FEC:
+//     one book per frame of shards asked for and shards arrived; a frame
+//     lost what it asked for and never got, if that is more than its
+//     parity. Each report gets one `LossVerdict` from the two.
+//   • THE CAPACITY BELIEF — what the path has proved it carries. A paced
+//     sender never measures more than it sends, so samples are censored
+//     from above by our own pace.
+//     - Any train may RAISE it, capped at the pace recorded at its
+//       release. It never ages.
+//     - Only a fall LOWERS it, to the median of fresh HONEST full trains:
+//       those more than `censoredSampleMarginFraction` below their pace,
+//       which the path, not we, slowed.
+//     - While the path reorders, one train is mostly jitter. Then
+//       `TrainFit`, a line through the last few seconds of them, speaks for
+//       all, up and down; until it has enough trains, nothing raises the
+//       belief and single trains may still lower it.
+//   • CONTROL LAW — at most one fall per 500 ms, for one reason:
+//     - a STANDING QUEUE (inflation past the threshold on two reports
+//       running) falls to 0.85 × min(belief, rate), once loss shows too or
+//       it has stood `beliefDemotionSustainNS`. A queue that is draining
+//       (its delay halved, or a full train outran our pace) starts that
+//       clock over, up to `drainExcuseMicroseconds` of delay. Pressure
+//       whose only witness is our own backlog holds.
+//     - FAILING LOSS falls by half the loss, or ×0.85 if only FEC's
+//       leftovers fail. Once it has failed for `lossOutlastsFallsNS` it is
+//       the path's own, and the rate falls to the share that arrives.
+//     A fall needs a recent train or standing backlog, and a rise a recent
+//     train: the host never pads traffic to probe, so keepalive moves
+//     nothing.
+//     Otherwise the rate RISES, from 1 s after any fall, while no queue
+//     stands and loss is coping or better: 10% a second, never past
+//     belief × `probeHeadroomFactor` or the ceiling. Below 90% of the rate
+//     a queue or the path's own loss last cut, it rises at
+//     `recoveryUpshiftPerSecond`, inside the same bound. After a probe
+//     just past the belief fails, the next waits `probeCadenceNS`.
 //     Floor 2 Mbps: the smallest posture that pays the protected-traffic
 //     reserve and one worst-column 1+2 FEC flight in the 25 ms burst
 //     budget. Ceiling: the negotiated session rate.
-//   • THE CAPACITY BELIEF — a paced sender never measures more than it
-//     sends, so delivery samples are censored from above by our own rate.
-//     - Invariant 1: each full train is classified at production against
-//       the pace recorded at its release: CENSORED (≈ or above the pace),
-//       HONEST (more than `censoredSampleMarginFraction` below it — the
-//       path stretched it) or COMPRESSED (≥ `drainRateFactor` × pace,
-//       a drain). Any train may RAISE the belief (capped at its pace), a
-//       short one only while the path keeps order; only full, honest ones
-//       vote in a fall anchor.
-//     - Invariant 2: the belief never ages; it demotes only at an
-//       executing fall, to a fresh honest median below it. Pressure must
-//       persist `beliefDemotionSustainNS` (a full fall-limiter window
-//       into the next) unless instantly corroborated by loss, so a radio
-//       dwell cannot sustain it and a real squeeze does within ~1 s.
-//     - NACKs for frames still queued in our own pacer are the client's
-//       completion presumption expiring mid-drain, not path evidence:
-//       the session passes them as `recusedNackFrames`. Host-side drops
-//       never read as path loss: the pacer drops before a chan-2 seq is
-//       assigned, and a released datagram the socket seam drops (shed,
-//       purged, unsendable) is credited through `noteHostDroppedVideo`
-//       against the client's next `missing` counts.
+//   • WHAT IS NOT THE PATH — NACKs for frames still queued in our own pacer
+//     are the client's completion presumption expiring mid-drain: the
+//     session passes them as `recusedNackFrames`. Host-side drops never
+//     read as path loss: the pacer drops before a chan-2 seq is assigned,
+//     and a released datagram the socket seam drops (shed, purged,
+//     unsendable) is credited through `noteHostDroppedVideo` against the
+//     client's next `missing` counts.
 //   • RECOVERY VERDICTS — while the machine is in RECOVERY each report
 //     closes windows of ≥25 ms; a window is clean iff it saw no fresh
 //     loss and no overuse. Silence is the silence detector's job.
@@ -178,7 +167,7 @@ extension RateEstimator {
     /// pacing noise, far below any real AP drain).
     static let drainRateFactor: Double = 1.25
 
-    /// Invariant 1: a full train measuring at or above (1 − this) × the
+    /// A full train measuring at or above (1 − this) × the
     /// pace recorded at its release is CENSORED — it measures our own
     /// pacing, may raise the belief, and never votes in a fall anchor.
     static let censoredSampleMarginFraction: Double = 0.2
@@ -189,7 +178,7 @@ extension RateEstimator {
     /// probe. One millisecond requires evidence across pacer quanta.
     static let honestMinSendSpanNS: UInt64 = 1_000_000
 
-    /// Invariant 2: how long overuse pressure must persist before an
+    /// How long overuse pressure must persist before an
     /// uncorroborated fall may execute — a full fall-limiter window, so
     /// the evidence spans ≥2 windows. A dwell cannot sustain it.
     static let beliefDemotionSustainNS: UInt64 = 500_000_000
@@ -406,7 +395,7 @@ public struct RateEstimatorStats: Equatable, Sendable {
     /// Persisted overuse held because its only witnesses were censored
     /// samples under our own standing backlog.
     public var selfReferenceHolds = 0
-    /// Overuse withheld awaiting invariant 2's persistence; the
+    /// Overuse withheld until the queue has stood long enough; the
     /// fall limiter stays unconsumed.
     public var fallDeferrals = 0
     /// Inflation streaks restarted because the queue was draining.
@@ -533,7 +522,7 @@ public final class RateEstimator {
         /// The shard it carries, which a NACK names.
         var shard: SentShard?
         /// The pacer's rate when this datagram was released
-        /// (invariant 1's classification input).
+        /// (what tells a censored sample from an honest one).
         var paceBitsPerSecond: Int
     }
 
@@ -565,7 +554,7 @@ public final class RateEstimator {
     // MARK: Capacity belief
 
     /// Raised instantly by any full-train sample above it (capped at the
-    /// train's pace); falls only by invariant-2 demotion, never by aging.
+    /// train's pace); falls only by `demoteBelief`, never by aging.
     private var beliefBits: Double?
     /// Probe cadence: after a failed probe, rises back INTO the band
     /// wait until this instant. Band floor `.infinity` = no hold armed.
@@ -575,7 +564,7 @@ public final class RateEstimator {
     /// fall below the belief. FIFO of `overuseAnchorSampleCount`, expired
     /// past `honestVoteWindowNS`.
     private var recentHonestDeliveries = Deque<(at: UInt64, rate: Double)>()
-    /// When the current overuse streak opened (invariant 2's clock).
+    /// When the current overuse streak opened.
     private var inflatedStreakSinceNS: UInt64?
     /// The last train that arrived out of order, and what the trains say
     /// together while the path reorders. A queue starts the fit over: what
@@ -1300,7 +1289,7 @@ public final class RateEstimator {
                 // drain must not inherit the drain's super-rate sample.
                 lastFullTrainRate = rate
                 lastFullTrainAt = now
-                // Invariant 1: judged against the train's MAX recorded
+                // Judged against the train's MAX recorded
                 // pace, the conservative side across a rate move.
                 let honest = rate
                     < pace * (1 - Self.censoredSampleMarginFraction)
@@ -1475,7 +1464,7 @@ public final class RateEstimator {
         return floor
     }
 
-    /// Starts invariant 2's persistence clock at this report.
+    /// Starts the standing queue's clock at this report.
     private func openInflatedStreak(at inflation: Int64, now: UInt64) {
         inflatedStreakStartMicros = inflation
         inflatedStreakPeakMicros = inflation
@@ -1621,7 +1610,7 @@ public final class RateEstimator {
         backlogStanding: Bool, now: UInt64
     ) -> RateEstimatorVerdict.Change? {
         if overuse {
-            // THE HONESTY LAW: what a censored sender cannot fake. Loss
+            // Ask for what a censored sender cannot fake. Loss
             // corroborates at once, but for an echo: a hole that just
             // closed leaves a percent or two of NACKs for frames that
             // already drained. Otherwise the pressure must persist and not
@@ -1651,7 +1640,7 @@ public final class RateEstimator {
             ? .loss : .postFecLoss
     }
 
-    /// The belief an overuse fall answers to. Invariant 2: a fresh honest
+    /// The belief an overuse fall answers to: a fresh honest
     /// median below it demotes it, so the fall lands on measured delivery;
     /// with no honest evidence the fall is bounded multiplicative.
     ///

@@ -15,6 +15,12 @@ Sparkle shows in the update window (docs/RELEASING.md).
   steady loss that Lyte repairs no longer stops the bitrate from climbing
   back.
 
+- **The picture recovers sooner when a network gets better.** After a slow
+  spell on a jittery network, Lyte finds the restored speed in about 3
+  seconds instead of 16. A still screen no longer makes it guess too high
+  and stutter when motion returns, and a longer route, as when a VPN
+  connects, is no longer mistaken for congestion.
+
 - **The Wi-Fi helper works right after an update.** The helper that keeps
   sound smooth on Wi-Fi could stay off until Lyte was opened a second time.
   If it ever can't do its job, the menu-bar menu says so.
