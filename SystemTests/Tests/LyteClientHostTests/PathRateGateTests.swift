@@ -1,0 +1,126 @@
+import Foundation
+import LyteWireTestKit
+import XCTest
+
+/// The speed control judged end to end: the real host session and the real
+/// client core over simulated paths (`PathSimulation`). Random loss,
+/// reordering and jitter are not congestion; a bottleneck is.
+final class PathRateGateTests: XCTestCase {
+    private static func link(
+        delay: Int64 = 10_000, jitter: Int64 = 0, loss: Double = 0,
+        mbps: UInt64? = nil, queueMilliseconds: UInt64 = 250
+    ) -> SimNetConfig {
+        SimNetConfig(
+            lossRate: loss, baseDelayMicroseconds: delay,
+            jitterMicroseconds: jitter,
+            bandwidthBitsPerSecond: mbps.map { $0 * 1_000_000 },
+            maxQueueByteCount: mbps.map { Int($0 * queueMilliseconds * 125) })
+    }
+
+    /// Every path opens with 2 s of its clean form, as a live session meets
+    /// trouble after it has started.
+    private static func after2s(
+        _ name: String, _ config: SimNetConfig, demand: Int = 12_000_000,
+        goal: Int = 10_000_000
+    ) -> SimulatedPath {
+        SimulatedPath(name, [(0, link()), (2, config)],
+                      demand: demand, goal: goal)
+    }
+
+    static let cleanLan = SimulatedPath(
+        "clean LAN", [(0, link(delay: 1_000))], goal: 45_000_000)
+    static let loss1 = after2s("1% loss", link(loss: 0.01))
+    static let loss3 = after2s("3% loss", link(loss: 0.03))
+    static let loss5 = after2s("5% loss", link(loss: 0.05))
+    static let jitter = after2s(
+        "20 ± 10 ms, reordered", link(jitter: 20_000))
+    static let jitterAndLoss = after2s(
+        "20 ± 10 ms, reordered, 1% loss", link(jitter: 20_000, loss: 0.01))
+    static let squeeze = SimulatedPath(
+        "50 → 8 → 50 Mbps",
+        [(0, link(mbps: 50)), (8, link(mbps: 8)), (20, link(mbps: 50))],
+        seconds: 50, demand: 35_000_000, goal: 30_000_000)
+    /// The climb back while loss that FEC hides never stops.
+    static let squeezeUnderLoss = SimulatedPath(
+        "50 → 8 → 50 Mbps, 3% loss",
+        [(0, link(loss: 0.03, mbps: 50)), (8, link(loss: 0.03, mbps: 8)),
+         (20, link(loss: 0.03, mbps: 50))],
+        seconds: 50, demand: 35_000_000, goal: 20_000_000)
+    static let squeezeUnderJitter = SimulatedPath(
+        "50 → 8 → 50 Mbps, 20 ± 10 ms, 1% loss",
+        [(0, link(jitter: 20_000, loss: 0.01, mbps: 50)),
+         (8, link(jitter: 20_000, loss: 0.01, mbps: 8)),
+         (20, link(jitter: 20_000, loss: 0.01, mbps: 50))],
+        seconds: 50, demand: 35_000_000, goal: 10_000_000)
+    static let delayStep = SimulatedPath(
+        "delay step, 10 → 50 ms",
+        [(0, link()), (8, link(delay: 50_000))], goal: 30_000_000)
+    static let policed = after2s(
+        "policed at 10 Mbps", link(mbps: 10, queueMilliseconds: 10),
+        demand: 35_000_000, goal: 6_000_000)
+    static let standingQueue = after2s(
+        "20 Mbps, deep queue", link(mbps: 20, queueMilliseconds: 400),
+        demand: 35_000_000, goal: 12_000_000)
+    static let heavyLoss = after2s("20% loss", link(loss: 0.20))
+
+    static let table = [
+        cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss, squeeze,
+        squeezeUnderLoss, squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
+    ]
+
+    // MARK: - Congestion still cuts the rate
+
+    /// A squeeze from 50 to 8 Mbps under a picture that wants 35: the rate
+    /// is under the link within 1.5 s, the queue it built drains, and the
+    /// rate returns once the link does. Falls drop only what is stale.
+    func testASqueezeIsBackedOffPromptlyAndReturnedFrom() throws {
+        let outcome = try PathSimulation.run(Self.squeeze)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToFall(to: 8_500_000, from: 8) ?? .infinity, 1.5)
+        XCTAssertLessThanOrEqual(
+            outcome.queueP95(from: 10, to: 20), 60, outcome.row)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToHold ?? .infinity, 10, outcome.row)
+        XCTAssertLessThanOrEqual(outcome.keyframes, 3, outcome.row)
+    }
+
+    /// One datagram in five lost is more than FEC hides.
+    func testHeavyLossStillCutsTheRate() throws {
+        let outcome = try PathSimulation.run(Self.heavyLoss)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToFall(to: 25_000_000, from: 2) ?? .infinity, 6)
+        XCTAssertLessThanOrEqual(outcome.settledRate(), 5_000_000)
+    }
+
+    /// A standing queue is congestion however steady it is: the rate comes
+    /// down to the link and the queue drains.
+    func testAStandingQueueIsNotExcused() throws {
+        let outcome = try PathSimulation.run(Self.standingQueue)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToFall(to: 20_000_000, from: 2) ?? .infinity, 1.5)
+        XCTAssertLessThanOrEqual(outcome.queueP95(from: 12), 60, outcome.row)
+    }
+
+    /// Prints the whole table; `LYTE_PATH_TABLE=1` asks for it.
+    func testPrintPathTable() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["LYTE_PATH_TABLE"] == "1" else {
+            throw XCTSkip("set LYTE_PATH_TABLE=1 to print the path table")
+        }
+        let seed = environment["LYTE_PATH_SEED"].flatMap(UInt64.init) ?? 0x1055
+        print(PathOutcome.header)
+        let only = environment["LYTE_PATH_ONLY"]
+        for path in Self.table where only.map(path.name.contains) ?? true {
+            let outcome = try PathSimulation.run(path, seed: seed)
+            print(outcome.row)
+            if environment["LYTE_PATH_TRACE"] == "1" {
+                print("  trace", stride(from: 0, to: outcome.samples.count,
+                                        by: 25).map {
+                    String(format: "%.1f",
+                           Double(outcome.samples[$0].rate) / 1e6)
+                }.joined(separator: " "))
+                print("  ", outcome.estimator, outcome.fecRegime)
+            }
+        }
+    }
+}
