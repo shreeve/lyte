@@ -50,5 +50,6 @@ compare GeometryCases LYTE_LEAN_GEOMETRY_CASES LeanGeometryTests
 compare AssemblyCases LYTE_LEAN_ASSEMBLY_CASES LeanAssemblyTests
 compare RepairCases LYTE_LEAN_REPAIR_CASES LeanRepairTests Client
 compare KeyframeCases LYTE_LEAN_KEYFRAME_CASES LeanKeyframeTests Client
+compare LedgerCases LYTE_LEAN_LEDGER_CASES LeanLedgerTests SystemTests
 
 echo "Lean gate PASSED"

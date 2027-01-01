@@ -14,16 +14,22 @@
 //     span) into a 10 s windowed MAX (BBR's shape); trains shorter than
 //     `minTrainPackets` weigh ×0.5. Client decimation only drops interior
 //     samples, so the measurement errs low.
-//   • QUEUING DELAY — per report and channel, the minimum (arrival µs −
-//     send µs); the baseline is a 10 s rolling min per channel and the
-//     inflation is the MAX across channels. Per channel because
+//   • QUEUING DELAY — per channel, the delay floor: the minimum (arrival
+//     µs − send µs) over the latest reports that together span a report
+//     cadence and `delayFloorSamples` datagrams. A queue delays every
+//     datagram; jitter spares some. The baseline is a 10 s rolling min per
+//     channel and the inflation is the MAX across channels. Per channel because
 //     DSCP-aware bottlenecks give audio a fast lane that would mask a
 //     growing video queue. The clock offset cancels; skew is < 1 ms per
 //     window.
 //   • LOSS — cumulative per-channel ledgers differenced report to report
-//     over a rolling 1 s window (pre-FEC). POST-FEC LOSS — deduped
+//     over a rolling 1 s window (pre-FEC). The client's `missing` is net
+//     of late arrivals, so the difference is signed: a reordered datagram
+//     adds one where its gap showed and takes it back where it landed. POST-FEC LOSS — deduped
 //     (frame, shard) NACKs over the same window against video datagrams
-//     attempted; > 2% is rung 3.
+//     attempted; > 2% is rung 3. A NACKed shard the client also reports
+//     arriving was late, not lost, and a frame left missing no more than
+//     its parity was completed by FEC: neither counts.
 //   • CONTROL LAW — the verdicts decide WHEN; the CAPACITY BELIEF decides
 //     WHERE:
 //     - overuse (inflation > threshold on consecutive reports) falls to
@@ -32,8 +38,10 @@
 //     - pre-FEC loss < 2% is clean, 2–10% HOLDS (FEC parity's band),
 //       > 10% falls ×(1 − loss/2);
 //     - post-FEC loss > 2% falls ×0.85 (not held: FEC did not absorb it);
-//     - rises need fresh delivery evidence, pre-FEC < 2%, post-FEC ≤ 2%,
-//       1 s after any fall: ≤10%/s toward the PROBE ceiling
+//     - rises need fresh delivery evidence, post-FEC ≤ 2% with pre-FEC
+//       < 2%, or post-FEC in its clean column with pre-FEC < 5% (loss FEC
+//       hides is the path's nature; a link that drops when overdriven
+//       stops the climb there), 1 s after any fall: ≤10%/s toward the PROBE ceiling
 //       min(ceiling, belief × probeHeadroomFactor) — or, while the rate
 //       sits under 90% of the rate an overuse fall left behind (for 10 s;
 //       any fall after that climb began cancels it),
@@ -140,6 +148,15 @@ extension RateEstimator {
     /// Queuing-delay inflation that reads as overuse, µs.
     static let overuseThresholdMicroseconds: Int64 = 15_000
 
+    /// The fewest datagrams whose minimum delay is a floor. A NACK draws a
+    /// report of its own, and the one or two datagrams in it can all be
+    /// late: that is jitter, not a queue.
+    static let delayFloorSamples: Int = 8
+
+    /// The shortest stretch of reports whose minimum delay is a floor: the
+    /// fastest cadence the wire's reports keep.
+    static let delayFloorSpanNS: UInt64 = 25_000_000
+
     /// Consecutive inflated reports before the overuse verdict fires.
     static let overuseConsecutiveReports: Int = 2
 
@@ -195,6 +212,11 @@ extension RateEstimator {
 
     /// Pre-FEC loss fraction below which the window reads clean.
     static let lossCleanThreshold: Double = 0.02
+
+    /// Pre-FEC loss fraction below which the rate may still climb, at the
+    /// ordinary budget, while FEC hides the loss (post-FEC at or below
+    /// `postFecCleanThreshold`) and delay is flat.
+    static let lossClimbThreshold: Double = 0.05
 
     /// Pre-FEC loss fraction above which the rate falls ×(1 − loss/2).
     /// Between the two thresholds the rate HOLDS (FEC absorbs it).
@@ -366,6 +388,8 @@ public struct RateEstimatorStats: Equatable, Sendable {
     public var postFecDownshifts = 0
     /// Distinct (frame, shard) pairs the NACK sections named.
     public var nackShardsCounted = 0
+    /// Of those, the ones whose original then arrived.
+    public var nackShardsLate = 0
     /// FEC regime steps, both directions.
     public var regimeSteps = 0
 
@@ -446,6 +470,18 @@ public final class RateEstimator {
 
     // MARK: Send ledger
 
+    /// Which shard of its frame a fresh-video datagram carries, and how
+    /// many missing shards the frame's parity covers.
+    public struct SentShard: Equatable, Sendable {
+        public var index: UInt8
+        public var parityShards: Int
+
+        public init(index: UInt8, parityShards: Int) {
+            self.index = index
+            self.parityShards = parityShards
+        }
+    }
+
     private struct SendRecord {
         var key: UInt32
         var sendNS: UInt64
@@ -454,6 +490,8 @@ public final class RateEstimator {
         /// it remains delay evidence but is not a delivery-rate probe
         /// (audio/control/repair traffic is application-limited).
         var deliveryFrame: UInt32?
+        /// The shard it carries, which a NACK names.
+        var shard: SentShard?
         /// The pacer's rate when this datagram was released
         /// (invariant 1's classification input).
         var paceBitsPerSecond: Int
@@ -522,6 +560,8 @@ public final class RateEstimator {
     private struct DelaySample {
         var at: UInt64
         var minDelayMicros: Int64
+        /// The datagrams the report's minimum is over.
+        var count: Int
     }
     /// Per-channel rolling baselines (see the header).
     private var delayBaselineWindows: [UInt8: [DelaySample]] = [:]
@@ -545,6 +585,7 @@ public final class RateEstimator {
 
     private struct LossSample {
         var at: UInt64
+        /// Negative when more late arrivals landed than gaps opened.
         var missing: Int
         var received: Int
         /// The video channel's share — the post-FEC denominator.
@@ -563,12 +604,18 @@ public final class RateEstimator {
 
     private struct PostFecSample {
         var at: UInt64
+        var frame: UInt32
         var shardCount: Int
     }
     private var postFecWindow: [PostFecSample] = []
     /// (frame << 8 | shard) → last counted instant: the same shard
     /// re-NACKed across reports inside the window counts once.
     private var recentNackShards: [UInt64: UInt64] = [:]
+    /// Each frame's shards reported arriving, within `lossWindowNS` of the
+    /// last: the network may deliver that report before the NACK. Only sent
+    /// shards enter, so what is sent in the window bounds it.
+    private var arrivedShards:
+        [UInt32: (at: UInt64, shards: Set<UInt8>, parityShards: Int)] = [:]
     /// The last instant post-FEC loss sat at or above the clean
     /// threshold (or a NACK arrived) — the step-down hold's anchor.
     private var lastPostFecEvidenceAt: UInt64?
@@ -615,6 +662,7 @@ public final class RateEstimator {
     public func noteSent(
         channel: ChannelId, seq: ChannelSeq, bytes: Int, now: UInt64,
         deliveryFrame: FrameNumber? = FrameNumber(rawValue: 0),
+        shard: SentShard? = nil,
         paceBitsPerSecond: Int? = nil
     ) {
         let key = UInt32(channel.rawValue) << 16 | UInt32(seq.rawValue)
@@ -623,7 +671,7 @@ public final class RateEstimator {
         }
         ledger[ledgerHead] = SendRecord(
             key: key, sendNS: now, bytes: bytes,
-            deliveryFrame: deliveryFrame?.rawValue,
+            deliveryFrame: deliveryFrame?.rawValue, shard: shard,
             paceBitsPerSecond: paceBitsPerSecond ?? rateBitsPerSecond
         )
         ledgerIndex[key] = ledgerHead
@@ -672,7 +720,7 @@ public final class RateEstimator {
         let newNackShards = absorbNacks(
             report, recusedFrames: recusedNackFrames, now: now
         )
-        let matched = matchDispersion(report)
+        let matched = matchDispersion(report, now: now)
         absorbDeliveryTrains(matched, now: now)
         let inflated = absorbDelay(matched, now: now)
         enforceEvidenceCaps()
@@ -951,6 +999,10 @@ public final class RateEstimator {
         for (key, at) in recentNackShards where now &- at > Self.lossWindowNS {
             recentNackShards.removeValue(forKey: key)
         }
+        for (frame, arrived) in arrivedShards
+        where now &- arrived.at > Self.lossWindowNS {
+            arrivedShards.removeValue(forKey: frame)
+        }
         recentHonestDeliveries.removeAll {
             now &- $0.at > Self.honestVoteWindowNS
         }
@@ -965,6 +1017,7 @@ public final class RateEstimator {
 
     /// Differences the report's cumulative ledgers against the previous
     /// report's (u32 wrap-tolerant — the codec's documented semantics).
+    /// Returns what the report added net of late arrivals.
     private func absorbChannelLedgers(
         _ report: FeedbackReport, now: UInt64
     ) -> (missing: Int, received: Int) {
@@ -972,24 +1025,29 @@ public final class RateEstimator {
         var newReceived = 0
         var videoAttempted = 0
         for stats in report.channels {
-            let previous = previousChannelTotals[stats.channel.rawValue]
-            let dMissing = stats.missing &- (previous?.missing ?? 0)
-            let dReceived = stats.received &- (previous?.received ?? 0)
-            // A first report (or counter regression from a client
-            // restart) contributes nothing this window.
-            if previous != nil, dMissing < 1 << 31, dReceived < 1 << 31 {
-                var missing = Int(dMissing)
-                if stats.channel == .videoActive {
-                    missing -= redeemHostDropCredits(upTo: missing)
-                    videoAttempted += missing + Int(dReceived)
+            // A first report contributes nothing this window. Neither does
+            // one a newer report overtook (`received` is behind), and the
+            // newer one stays the one to count from. A `missing` that falls
+            // by more than arrived is no client's ledger and is not counted.
+            if let previous = previousChannelTotals[stats.channel.rawValue] {
+                let received = Int(Int32(
+                    bitPattern: stats.received &- previous.received))
+                guard received >= 0 else { continue }
+                var missing = Int(Int32(
+                    bitPattern: stats.missing &- previous.missing))
+                if missing >= -received {
+                    if stats.channel == .videoActive {
+                        missing -= redeemHostDropCredits(upTo: missing)
+                        videoAttempted += missing + received
+                    }
+                    newMissing += missing
+                    newReceived += received
                 }
-                newMissing += missing
-                newReceived += Int(dReceived)
             }
             previousChannelTotals[stats.channel.rawValue] =
                 (stats.received, stats.missing)
         }
-        if newMissing > 0 || newReceived > 0 {
+        if newMissing != 0 || newReceived > 0 {
             lossWindow.append(LossSample(
                 at: now, missing: newMissing, received: newReceived,
                 videoAttempted: videoAttempted
@@ -1022,23 +1080,65 @@ public final class RateEstimator {
     private func absorbNacks(
         _ report: FeedbackReport, recusedFrames: Set<UInt32>, now: UInt64
     ) -> Int {
-        var fresh = 0
+        var total = 0
         for nack in report.nacks {
             if recusedFrames.contains(nack.frame.rawValue) {
                 stats.nackShardsRecused += nack.missingShards.count
                 continue
             }
-            for shard in nack.missingShards {
-                let key = UInt64(nack.frame.rawValue) << 8 | UInt64(shard)
+            var fresh = 0
+            let arrived = arrivedShards[nack.frame.rawValue]
+            let lost = nack.missingShards.filter {
+                arrived?.shards.contains($0) != true
+            }
+            stats.nackShardsLate += nack.missingShards.count - lost.count
+            if let arrived, lost.count < nack.missingShards.count,
+               lost.count <= arrived.parityShards {
+                continue
+            }
+            for shard in lost {
+                let key = Self.nackKey(nack.frame.rawValue, shard)
                 if recentNackShards[key] == nil { fresh += 1 }
                 recentNackShards[key] = now
             }
+            if fresh > 0 {
+                postFecWindow.append(PostFecSample(
+                    at: now, frame: nack.frame.rawValue, shardCount: fresh))
+                total += fresh
+            }
         }
-        if fresh > 0 {
-            postFecWindow.append(PostFecSample(at: now, shardCount: fresh))
-            stats.nackShardsCounted += fresh
+        stats.nackShardsCounted += total
+        return total
+    }
+
+    private static func nackKey(_ frame: UInt32, _ shard: UInt8) -> UInt64 {
+        UInt64(frame) << 8 | UInt64(shard)
+    }
+
+    /// An original shard arrived. If the client had asked for it, it was
+    /// late, not lost; and once its frame is missing no more than its
+    /// parity, FEC completed the frame and none of its asks were loss.
+    private func absorbArrivedShard(
+        frame: UInt32, shard: SentShard, now: UInt64
+    ) {
+        arrivedShards[
+            frame, default: (now, [], shard.parityShards)
+        ].shards.insert(shard.index)
+        arrivedShards[frame]?.at = now
+        guard recentNackShards.removeValue(
+            forKey: Self.nackKey(frame, shard.index)) != nil,
+            let asked = postFecWindow.lastIndex(where: {
+                $0.frame == frame && $0.shardCount > 0
+            })
+        else { return }
+        postFecWindow[asked].shardCount -= 1
+        stats.nackShardsLate += 1
+        let missing = postFecWindow.reduce(0) {
+            $0 + ($1.frame == frame ? $1.shardCount : 0)
         }
-        return fresh
+        if missing <= shard.parityShards {
+            postFecWindow.removeAll { $0.frame == frame }
+        }
     }
 
     private func currentLossFraction() -> Double {
@@ -1048,6 +1148,8 @@ public final class RateEstimator {
             missing += sample.missing
             received += sample.received
         }
+        // A late arrival outlives the gap it fills by up to its lateness.
+        missing = max(missing, 0)
         let total = missing + received
         guard total > 0 else { return 0 }
         return Double(missing) / Double(total)
@@ -1075,7 +1177,7 @@ public final class RateEstimator {
     }
 
     private func matchDispersion(
-        _ report: FeedbackReport
+        _ report: FeedbackReport, now: UInt64
     ) -> [MatchedSample] {
         guard let dispersion = report.dispersion else { return [] }
         var matched: [MatchedSample] = []
@@ -1087,6 +1189,9 @@ public final class RateEstimator {
                   record.key == key else {
                 stats.dispersionSamplesUnmatched += 1
                 continue
+            }
+            if let frame = record.deliveryFrame, let shard = record.shard {
+                absorbArrivedShard(frame: frame, shard: shard, now: now)
             }
             if let pathChangedAtNS, record.sendNS < pathChangedAtNS {
                 stats.dispersionSamplesFromOldPath += 1
@@ -1268,15 +1373,17 @@ public final class RateEstimator {
         }
         var worstInflation: Int64 = 0
         var haveBaseline = false
-        var perChannelMin: [UInt8: Int64] = [:]
+        var perChannel: [UInt8: DelaySample] = [:]
         for sample in matched {
             let delay = Int64(bitPattern: sample.arrivalMicros)
                 &- Int64(bitPattern: sample.sendNS / 1_000)
-            if perChannelMin[sample.channel].map({ delay < $0 }) ?? true {
-                perChannelMin[sample.channel] = delay
-            }
+            var report = perChannel[sample.channel] ?? DelaySample(
+                at: now, minDelayMicros: delay, count: 0)
+            report.minDelayMicros = min(report.minDelayMicros, delay)
+            report.count += 1
+            perChannel[sample.channel] = report
         }
-        for (channel, reportMin) in perChannelMin {
+        for (channel, report) in perChannel {
             // The baseline is the lowest CORROBORATED delay: the
             // second-smallest report minimum in the window, so one
             // freak-fast report (receive-wake jitter) cannot pin the
@@ -1296,13 +1403,13 @@ public final class RateEstimator {
                 }
                 return second ?? lowest
             }
-            delayBaselineWindows[channel, default: []].append(
-                DelaySample(at: now, minDelayMicros: reportMin)
-            )
+            delayBaselineWindows[channel, default: []].append(report)
             guard let baseline else { continue }
             haveBaseline = true
+            let floor = delayFloor(channel: channel, now: now)
+                ?? report.minDelayMicros
             let inflation = saturatingDifference(
-                reportMin, min(baseline, reportMin))
+                floor, min(baseline, floor))
             worstInflation = max(worstInflation, inflation)
         }
         guard haveBaseline else {
@@ -1344,6 +1451,21 @@ public final class RateEstimator {
         inflatedStreakPeakMicros = nil
         inflatedStreakSinceNS = nil
         return false
+    }
+
+    /// The channel's minimum delay over its latest reports, back to where
+    /// they span `delayFloorSpanNS` and `delayFloorSamples` datagrams. A
+    /// full report at the ordinary cadence is its own floor.
+    private func delayFloor(channel: UInt8, now: UInt64) -> Int64? {
+        var floor: Int64?
+        var count = 0
+        for report in (delayBaselineWindows[channel] ?? []).reversed() {
+            if count >= Self.delayFloorSamples,
+               now &- report.at >= Self.delayFloorSpanNS { break }
+            floor = min(floor ?? report.minDelayMicros, report.minDelayMicros)
+            count += report.count
+        }
+        return floor
     }
 
     /// Starts invariant 2's persistence clock at this report.
@@ -1550,9 +1672,13 @@ public final class RateEstimator {
         } ?? config.ceilingBitsPerSecond
         let mildPostFec = postFecLossFraction > Self.postFecCleanThreshold
             && postFecLossFraction <= Self.postFecDownshiftThreshold
+        let lossClean = lossFraction < Self.lossCleanThreshold
+        let lossCoped = lossClean
+            ? postFecLossFraction <= Self.postFecDownshiftThreshold
+            : lossFraction < Self.lossClimbThreshold
+                && postFecLossFraction <= Self.postFecCleanThreshold
         guard rateBitsPerSecond < probeCeiling,
-              !overuse, lossFraction < Self.lossCleanThreshold,
-              postFecLossFraction <= Self.postFecDownshiftThreshold,
+              !overuse, lossCoped,
               let deliveredAt = lastDeliveryAt,
               now &- deliveredAt <= Self.upshiftEvidenceWindowNS,
               lastDownshiftAt.map({
@@ -1572,7 +1698,7 @@ public final class RateEstimator {
         }
         let elapsedSeconds = Double(now &- lastAdjustAt) / 1e9
         guard elapsedSeconds > 0 else { return nil }
-        let recoveryTarget = activeRecoveryTarget(now: now)
+        let recoveryTarget = lossClean ? activeRecoveryTarget(now: now) : nil
         let gain = recoveryTarget == nil
             ? Self.upshiftPerSecond : Self.recoveryUpshiftPerSecond
         let factor = 1 + gain * min(elapsedSeconds, 1)

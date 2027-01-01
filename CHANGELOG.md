@@ -9,6 +9,12 @@ Sparkle shows in the update window (docs/RELEASING.md).
 - **A new icon.** A beam of light comes down, turns the corner, and widens
   toward you, making an L. The menu bar wears the same mark.
 
+- **Text stays sharp on a jittery network.** Packets that arrived late or
+  out of order were counted as lost or as congestion, and the picture's
+  bitrate fell to its floor and stayed there. They no longer cut it, and
+  steady loss that Lyte repairs no longer stops the bitrate from climbing
+  back.
+
 - **Clearer pairing and connection errors.** When a host doesn't answer,
   Lyte says which one and what to check instead of listing packet counts.
   Point at the message to see the counts.

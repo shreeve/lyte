@@ -566,6 +566,151 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(estimator.stats.lossDownshifts, 2)
     }
 
+    /// `missing` is net of late arrivals, so reordering raises it in one
+    /// report and lowers it in the next. Over the window only the datagrams
+    /// that never arrived are loss: 1% here, however many came late.
+    func testLateArrivalsRefundTheLossTheyWereCountedAs() {
+        let estimator = makeEstimator()
+        let driver = EstimatorDriver(self, estimator)
+        var received: UInt32 = 0
+        var missing: UInt32 = 0
+        func beat(_ sent: UInt32, lost: UInt32, late: UInt32, arrivedLate: UInt32)
+            -> RateEstimatorVerdict {
+            received += sent - lost - late + arrivedLate
+            missing = missing + lost + late - arrivedLate
+            return driver.beat(
+                bottleneckMbps: 18,
+                channels: lossLedger(received: received, missing: missing))
+        }
+        for _ in 0..<41 { _ = beat(100, lost: 0, late: 0, arrivedLate: 0) }
+        for pair in 0..<120 {
+            let odd = beat(100, lost: 1, late: 15, arrivedLate: 0)
+            let even = beat(100, lost: 1, late: 0, arrivedLate: 15)
+            XCTAssertNil(odd.newRateBitsPerSecond)
+            XCTAssertNil(even.newRateBitsPerSecond)
+            guard pair >= 20 else { continue }
+            XCTAssertEqual(even.lossFraction, 0.01, accuracy: 0.005)
+        }
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+    }
+
+    /// Reordering past the client's packet threshold NACKs shards that are
+    /// only late. An asked shard whose arrival the client then reports was
+    /// not lost, and a frame missing no more than its parity needed nothing
+    /// FEC could not give. Only what is left after that is post-FEC loss,
+    /// whichever of the two reports the network delivers first.
+    func testNacksForLateShardsAreNotPostFecLoss() throws {
+        /// 20 frames of 8 data and 2 parity shards; each has shards 0...3
+        /// asked for, and reported arriving `late`, before the asking when
+        /// `overtaken`. Returns the fraction.
+        func play(late: [UInt8], overtaken: Bool = false) throws -> Double {
+            let estimator = makeEstimator()
+            var now: UInt64 = 0
+            func ingest(
+                received: UInt32, missing: UInt32,
+                arrived: [UInt16], nacks: [FeedbackReport.NackEntry] = []
+            ) -> Double {
+                let samples = arrived.map {
+                    arrivals.append(Self.clockOffsetMicros + now / 1_000)
+                    return FeedbackReport.Dispersion.Sample(
+                        channel: .videoActive, seq: ChannelSeq(rawValue: $0),
+                        arrivalDeltaMicroseconds: 0)
+                }
+                return estimator.ingest(
+                    report(samples: samples, clientMicros: now / 1_000,
+                           channels: lossLedger(
+                               received: received, missing: missing),
+                           nacks: nacks),
+                    now: now, inRecovery: false).postFecLossFraction
+            }
+            _ = ingest(received: 1_000, missing: 0, arrived: [])
+            var received: UInt32 = 5_000
+            var missing: UInt32 = 0
+            var fraction = ingest(received: received, missing: 0, arrived: [])
+            for frame in UInt16(0)..<20 {
+                now += 20 * Self.ms
+                for shard in UInt16(0)..<10 {
+                    estimator.noteSent(
+                        channel: .videoActive,
+                        seq: ChannelSeq(rawValue: frame * 10 + shard),
+                        bytes: 1_152, now: now,
+                        deliveryFrame: FrameNumber(rawValue: UInt32(frame)),
+                        shard: .init(index: UInt8(shard), parityShards: 2))
+                }
+                let asked = (received: received + 6, missing: missing + 4)
+                received += 6 + UInt32(late.count)
+                missing += 4 - UInt32(late.count)
+                let asking = { ingest(
+                    received: asked.received, missing: asked.missing,
+                    arrived: (4..<10).map { frame * 10 + $0 },
+                    nacks: [try FeedbackReport.NackEntry(
+                        frame: FrameNumber(rawValue: UInt32(frame)),
+                        missingShards: [0, 1, 2, 3])]) }
+                if !overtaken { _ = try asking() }
+                now += 5 * Self.ms
+                fraction = ingest(
+                    received: received, missing: missing,
+                    arrived: late.map { frame * 10 + UInt16($0) })
+                if overtaken { fraction = try asking() }
+            }
+            return fraction
+        }
+        let attempted = Double(4_000 + 200)
+        for overtaken in [false, true] {
+            XCTAssertEqual(
+                try play(late: [0, 1, 2, 3], overtaken: overtaken), 0)
+            XCTAssertEqual(
+                try play(late: [1, 3], overtaken: overtaken), 0,
+                "two missing shards are inside two of parity")
+            XCTAssertEqual(
+                try play(late: [2], overtaken: overtaken), 60 / attempted,
+                accuracy: 0.001)
+        }
+        XCTAssertEqual(try play(late: []), 80 / attempted,
+                       accuracy: 0.001)
+    }
+
+    /// The network reorders reports too. One that a newer report overtook
+    /// says nothing new: counting from it again would charge a late
+    /// datagram twice and refund it once.
+    func testAnOvertakenReportDoesNotCountLossTwice() {
+        let estimator = makeEstimator()
+        func ingest(received: UInt32, missing: UInt32, at ms: UInt64) -> Double {
+            estimator.ingest(
+                report(samples: [], clientMicros: ms * 1_000,
+                       channels: lossLedger(received: received, missing: missing)),
+                now: ms * Self.ms, inRecovery: false).lossFraction
+        }
+        _ = ingest(received: 1_000, missing: 0, at: 25)
+        XCTAssertEqual(
+            ingest(received: 1_090, missing: 10, at: 50), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 1_050, missing: 0, at: 51), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 1_100, missing: 0, at: 75), 0, accuracy: 1e-9,
+            "all ten late datagrams arrived")
+    }
+
+    /// A late arrival is also a received datagram. A `missing` that falls
+    /// by more than arrived is another ledger, not a refund: the report
+    /// contributes nothing, and the loss already seen stands.
+    func testACounterRegressionIsNotARefund() {
+        let estimator = makeEstimator()
+        func ingest(received: UInt32, missing: UInt32, at ms: UInt64) -> Double {
+            estimator.ingest(
+                report(samples: [], clientMicros: ms * 1_000,
+                       channels: lossLedger(received: received, missing: missing)),
+                now: ms * Self.ms, inRecovery: false).lossFraction
+        }
+        _ = ingest(received: 1_000, missing: 0, at: 25)
+        XCTAssertEqual(
+            ingest(received: 1_095, missing: 5, at: 50), 0.05, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 1_097, missing: 0, at: 75), 0.05, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 10, missing: 0, at: 100), 0.05, accuracy: 1e-9)
+    }
+
     /// The floor deadlock: at 500 kbps the pacer
     /// spaces full-size datagrams ~18 ms apart, so a FIXED train-split
     /// gap never sees a train, no delivery sample ever forms, and the
@@ -691,6 +836,59 @@ final class RateEstimatorGateTests: XCTestCase {
     // The rolling delay floor is the lowest CORROBORATED report
     // minimum: one anomalously-fast report is a witness awaiting its
     // partner, never the baseline itself.
+
+    /// Jitter spares some datagrams; a queue delays them all. Every NACK
+    /// draws its own report, so a reordering path sends many small ones
+    /// whose few datagrams can all be late. Those are jitter: with 20 ms of
+    /// it, and steady loss to corroborate any verdict, nothing falls. The
+    /// same jitter over a standing 40 ms queue still does.
+    func testJitterInSmallReportsIsNotAQueue() {
+        let estimator = makeEstimator()
+        var rng = SplitMix64(seed: 0x2001)
+        var now: UInt64 = 0
+        var seq = 0
+        var sent: UInt32 = 0
+        func beat(queueMicros: UInt64) -> RateEstimatorVerdict {
+            now += 5 * Self.ms
+            var samples: [FeedbackReport.Dispersion.Sample] = []
+            for _ in 0..<2 {
+                samples += train(
+                    estimator, seqStart: seq, count: 1,
+                    sendStartNS: now - Self.ms, bottleneckBitsPerSecond: 20e6,
+                    extraDelayMicros: queueMicros
+                        + UInt64(rng.int(in: 0...20_000)))
+                seq += 1
+            }
+            // A frame long enough to keep delivery evidence fresh.
+            if seq % 40 == 0 {
+                samples += train(
+                    estimator, seqStart: 30_000 + seq, count: 12,
+                    frameNumber: UInt32(seq), sendStartNS: now - Self.ms,
+                    bottleneckBitsPerSecond: 20e6, extraDelayMicros: queueMicros)
+            }
+            sent += 100
+            return estimator.ingest(
+                report(samples: samples, clientMicros: now / 1_000,
+                       channels: lossLedger(
+                           received: sent - sent / 100 * 3,
+                           missing: sent / 100 * 3)),
+                now: now, inRecovery: false)
+        }
+        for _ in 0..<2_000 {
+            let verdict = beat(queueMicros: 0)
+            XCTAssertFalse(verdict.overuse)
+            XCTAssertNil(verdict.newRateBitsPerSecond)
+        }
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+
+        let queued = now
+        while estimator.rateBitsPerSecond == Self.ceiling,
+              now - queued < 1_000 * Self.ms {
+            _ = beat(queueMicros: 40_000)
+        }
+        XCTAssertLessThanOrEqual(now - queued, 200 * Self.ms,
+            "a standing queue under jitter must still cut the rate")
+    }
 
     /// A steady path whose delay floor sits 25 ms above nominal; ONE
     /// freak report arrives 25 ms fast (the lucky receive wake). The
@@ -1949,6 +2147,59 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertLessThan(
             estimator.stats.postFecDownshifts, 1,
             "residual below rung 3 must not mint rung-3 falls")
+    }
+
+    /// Steady loss that FEC hides is the path's nature, not congestion: at
+    /// 4% with flat delay and no failed frame the rate climbs back at the
+    /// ordinary ≤10%/s, never at the recovery budget. At 7%, or once FEC
+    /// fails even mildly, it holds.
+    func testLossFecHidesDoesNotPinTheClimb() throws {
+        let estimator = makeEstimator()
+        let driver = EstimatorDriver(self, estimator)
+        var received: UInt32 = 0
+        var missing: UInt32 = 0
+        var frame: UInt32 = 0
+        func beat(lostPerHundred: UInt32, askedShards: Int = 0) throws
+            -> RateEstimatorVerdict {
+            received += 100 - lostPerHundred
+            missing += lostPerHundred
+            frame += 1
+            return driver.beat(
+                bottleneckMbps: Double(estimator.rateBitsPerSecond) / 1e6,
+                channels: lossLedger(received: received, missing: missing),
+                nacks: askedShards == 0 ? [] : [try FeedbackReport.NackEntry(
+                    frame: FrameNumber(rawValue: frame),
+                    missingShards: (0..<askedShards).map(UInt8.init))])
+        }
+        for _ in 0..<41 { _ = try beat(lostPerHundred: 0) }
+        for _ in 0..<160 { _ = try beat(lostPerHundred: 20) }
+        for _ in 0..<80 { _ = try beat(lostPerHundred: 7) }
+        let fallen = estimator.rateBitsPerSecond
+        XCTAssertLessThan(fallen, 14_000_000)
+        for _ in 0..<80 {
+            XCTAssertNil(try beat(lostPerHundred: 7).newRateBitsPerSecond,
+                         "past the climb band the rate holds")
+        }
+
+        for _ in 0..<41 { _ = try beat(lostPerHundred: 4) }
+        let start = estimator.rateBitsPerSecond
+        for _ in 0..<120 {
+            let before = estimator.rateBitsPerSecond
+            _ = try beat(lostPerHundred: 4)
+            XCTAssertLessThanOrEqual(
+                Double(estimator.rateBitsPerSecond), Double(before) * 1.003)
+        }
+        XCTAssertGreaterThanOrEqual(
+            Double(estimator.rateBitsPerSecond), Double(start) * 1.25,
+            "3 s of hidden 4% loss must climb")
+
+        // One shard in a hundred past FEC: mild, but FEC is not coping.
+        for _ in 0..<5 { _ = try beat(lostPerHundred: 4, askedShards: 20) }
+        let held = estimator.rateBitsPerSecond
+        for _ in 0..<40 {
+            _ = try beat(lostPerHundred: 4, askedShards: 1)
+            XCTAssertLessThanOrEqual(estimator.rateBitsPerSecond, held)
+        }
     }
 
     /// Rung-3 post-FEC still falls and blocks climbs — the mild-residual

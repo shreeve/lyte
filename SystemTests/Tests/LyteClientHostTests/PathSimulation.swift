@@ -1,0 +1,309 @@
+import HostWire
+import LyteClientTestKit
+import LyteTransport
+import LyteWire
+import LyteWireTestKit
+
+/// One network path for `PathSimulation` to play, and what a good session
+/// does on it. The host→client direction takes the impairment; the return
+/// path shares only the jitter.
+struct SimulatedPath {
+    /// The path from `start` seconds on; the first phase opens at 0.
+    struct Phase {
+        var start: Double
+        var config: SimNetConfig
+    }
+
+    var name: String
+    var phases: [Phase]
+    var seconds: Double
+    /// What the picture asks for, at the encoder, when nothing limits it.
+    var demandBitsPerSecond: Int
+    /// The rate a good session holds here, and the instant (seconds) from
+    /// which `PathOutcome.secondsToHold` counts.
+    var goalBitsPerSecond: Int
+    var judgedFrom: Double
+
+    init(
+        _ name: String, _ phases: [(Double, SimNetConfig)],
+        seconds: Double = 32, demand: Int = 12_000_000,
+        goal: Int = 10_000_000, judgedFrom: Double? = nil
+    ) {
+        self.name = name
+        self.phases = phases.map { Phase(start: $0.0, config: $0.1) }
+        self.seconds = seconds
+        demandBitsPerSecond = demand
+        goalBitsPerSecond = goal
+        self.judgedFrom = judgedFrom ?? phases.last!.0
+    }
+}
+
+/// What the session did on one path.
+struct PathOutcome {
+    struct Sample {
+        var seconds: Double
+        var rate: Int
+        /// How long the newest datagram waits in the path's queue.
+        var queueMilliseconds: Double
+    }
+
+    var path: SimulatedPath
+    var samples: [Sample] = []
+    /// Encoded picture bytes offered in each whole second.
+    var encodedBytesPerSecond: [Int] = []
+    var framesDelivered = 0
+    var framesOffered = 0
+    /// Every keyframe after the opening one, by what demanded it.
+    var keyframes = 0
+    var fallPurges = 0
+    /// Datagrams that arrived too late for the client's replay window.
+    var refusedAsStale = 0
+    var estimator = RateEstimatorStats()
+    var fecRegime: FecRegime = .clean
+
+    /// The mean rate over the last `tail` seconds.
+    func settledRate(tail: Double = 8) -> Int {
+        let last = samples.filter { $0.seconds >= path.seconds - tail }
+        return last.reduce(0) { $0 + $1.rate } / max(last.count, 1)
+    }
+
+    /// The encoder's mean bitrate over the last `tail` whole seconds.
+    func settledEncodedRate(tail: Int = 8) -> Int {
+        let last = encodedBytesPerSecond.suffix(tail)
+        return last.reduce(0, +) * 8 / max(last.count, 1)
+    }
+
+    /// Seconds after `judgedFrom` until the rate reaches the goal and never
+    /// leaves it again; nil when it does not.
+    var secondsToHold: Double? {
+        let judged = samples.filter { $0.seconds >= path.judgedFrom }
+        guard let lastBelow = judged.lastIndex(where: {
+            $0.rate < path.goalBitsPerSecond
+        }) else { return 0 }
+        guard lastBelow + 1 < judged.count else { return nil }
+        return judged[lastBelow + 1].seconds - path.judgedFrom
+    }
+
+    /// Seconds after `from` until the rate first sits at or under `rate`.
+    func secondsToFall(to rate: Int, from: Double) -> Double? {
+        samples.first { $0.seconds >= from && $0.rate <= rate }
+            .map { $0.seconds - from }
+    }
+
+    func rates(from: Double, to: Double) -> [Int] {
+        samples.filter { $0.seconds >= from && $0.seconds < to }.map(\.rate)
+    }
+
+    /// The path queue's 95th percentile between two instants, ms.
+    func queueP95(from: Double, to: Double = .infinity) -> Double {
+        CadenceSLO.percentile(
+            samples.filter { $0.seconds >= from && $0.seconds < to }
+                .map(\.queueMilliseconds),
+            p: 0.95) ?? 0
+    }
+
+    /// One table row.
+    var row: String {
+        func mbps(_ rate: Int) -> String {
+            let tenths = (rate + 50_000) / 100_000
+            return "\(tenths / 10).\(tenths % 10)"
+        }
+        func seconds(_ value: Double?) -> String {
+            value.map { "\(($0 * 10).rounded() / 10) s" } ?? "never"
+        }
+        let low = rates(from: path.judgedFrom, to: path.seconds).min() ?? 0
+        return """
+            | \(path.name) | \(mbps(settledRate())) | \(mbps(low)) \
+            | \(mbps(settledEncodedRate())) \
+            | \(seconds(secondsToHold)) to \(mbps(path.goalBitsPerSecond)) \
+            | \(Int(queueP95(from: path.seconds - 8))) ms \
+            | \(framesDelivered)/\(framesOffered) | \(keyframes) \
+            | \(refusedAsStale) \
+            | \(estimator.downshifts) (\(estimator.lossDownshifts) loss, \
+            \(estimator.postFecDownshifts) post-FEC) |
+            """
+    }
+
+    static let header = """
+        | Path | Settled Mbps | Lowest | Encoder | Holds the goal after \
+        | Queue p95 | Frames | Keyframes | Too late to open | Falls |
+        |---|---|---|---|---|---|---|---|---|---|
+        """
+}
+
+/// A whole session in virtual time over one `SimulatedPath`: the shipping
+/// host session (estimator, pacer, FEC, repair) and encoder policy, the
+/// real client core (demux, replay window, assembler, NACK policy, feedback
+/// cadence), 60 fps pictures, and 5 ms audio. Only the encoder, the sockets
+/// and the clocks are stand-ins. A seed replays exactly.
+enum PathSimulation {
+    private static let stepMicros: UInt64 = 500
+    private static let fps = 60
+    private static let ceilingBitsPerSecond = 50_000_000
+
+    static func run(
+        _ path: SimulatedPath, seed: UInt64 = 0x1055
+    ) throws -> PathOutcome {
+        let host = SystemHostSession {
+            $0.rateBitsPerSecond = ceilingBitsPerSecond
+        }
+        let client = try SystemClient(host: host)
+        let session = host.session
+        var outcome = PathOutcome(path: path)
+        var rng = SplitMix64(seed: seed ^ 0xF8A3)
+        var net = SimNet(
+            config: path.phases[0].config, seed: seed,
+            schedule: path.phases.map {
+                SimNetPhase(startMicroseconds: UInt64($0.start * 1e6),
+                            config: $0.config)
+            })
+        var back = SimNet(
+            config: SimNetConfig(baseDelayMicroseconds: 2_000), seed: seed,
+            schedule: path.phases.map {
+                SimNetPhase(
+                    startMicroseconds: UInt64($0.start * 1e6),
+                    config: SimNetConfig(
+                        baseDelayMicroseconds: 2_000,
+                        jitterMicroseconds: $0.config.jitterMicroseconds))
+            })
+        let vbv = EncoderVbvPolicy(config: EncoderVbvConfig(
+            fps: fps, baselineMaxBitsPerSecond: ceilingBitsPerSecond,
+            baselineVbvBits:
+                session.worstCaseProtectableFrameByteCeiling * 8))
+        let opening = try ClientTestPaths.videoCorpusFrames(1)[0]
+
+        var keyframeOwed = true
+        var samplesSeen = 0
+        var nextFrameAt: UInt64 = 2_000
+        var nextAudioAt: UInt64 = 1_000
+        var nextFeedbackAt: UInt64 = 40_000
+        var nextTickAt: UInt64 = 5_000
+        var nextSampleAt: UInt64 = 20_000
+        let end = UInt64(path.seconds * 1e6)
+        outcome.encodedBytesPerSecond = Array(
+            repeating: 0, count: Int(path.seconds.rounded(.up)))
+
+        /// The picture as the encoder would hand it over: what the scene
+        /// asks for, inside the rate cap (a keyframe: inside the HRD).
+        func encode(keyframe: Bool) -> [UInt8] {
+            let cap = vbv.appliedMaxBitsPerSecond
+            let wanted = path.demandBitsPerSecond / 8 / fps
+                * rng.int(in: 80...120) / 100
+            guard keyframe else {
+                let bytes = min(wanted, cap / 8 / fps)
+                return [0, 0, 0, 1, 0x02, 0x01]
+                    + [UInt8](repeating: 0xAA, count: max(bytes - 6, 64))
+            }
+            let hrd = EncoderHrd.bufferBits(
+                capBitsPerSecond: cap, fps: fps,
+                vbvBits: vbv.appliedVbvBits) / 8
+            let bytes = max(min(wanted * 4, hrd), 1_000)
+            return bytes <= opening.count
+                ? Array(opening.prefix(bytes))
+                : opening + [UInt8](
+                    repeating: 0xAA, count: bytes - opening.count)
+        }
+
+        func transmit(at instant: UInt64) throws {
+            try host.advance(to: instant)
+            for datagram in host.harness.take(where: { _ in true }) {
+                net.send(from: 1, bytes: datagram.bytes, now: instant)
+            }
+        }
+
+        var t: UInt64 = 1_000
+        while t < end {
+            // The host wakes when its pacer asks, not on this loop's grid:
+            // a late wake would pace below the rate under test.
+            while let wake = session.nextWake(now: host.nowMicroseconds * 1_000),
+                  (wake + 999) / 1_000 < t {
+                try transmit(at: max(
+                    (wake + 999) / 1_000, host.nowMicroseconds + 1))
+            }
+            client.clock.advance(to: t)
+            for delivery in back.deliveries(upTo: t) {
+                try host.absorb(delivery.bytes, clientMicros: t)
+            }
+            if t >= nextAudioAt {
+                nextAudioAt += 5_000
+                _ = try session.ingestAudioPacket(
+                    [UInt8](repeating: 0x5A, count: 80),
+                    captureTimestampMicroseconds: t, now: t * 1_000)
+            }
+            if t >= nextFrameAt {
+                nextFrameAt += 1_000_000 / UInt64(fps)
+                _ = vbv.note(
+                    frameByteCeiling: session.frameByteCeiling(fps: fps),
+                    now: t * 1_000)
+                let queuedNS = UInt64(session.queuedVideoBytes) * 8_000_000_000
+                    / UInt64(session.pacerRateBitsPerSecond)
+                // The host encodes nothing while its own queue is over
+                // budget.
+                if queuedNS <= session.videoQueueBudgetNS {
+                    if !session.takeFreshKeyframeDemand().isEmpty {
+                        keyframeOwed = true
+                    }
+                    let picture = encode(keyframe: keyframeOwed)
+                    if try session.ingestVideoFrame(
+                        picture, captureTimestampMicroseconds: t,
+                        isKeyframe: keyframeOwed, now: t * 1_000) > 0
+                    {
+                        if keyframeOwed, outcome.framesOffered > 0 {
+                            outcome.keyframes += 1
+                        }
+                        keyframeOwed = false
+                        outcome.framesOffered += 1
+                        outcome.encodedBytesPerSecond[Int(t / 1_000_000)]
+                            += picture.count
+                    }
+                }
+            }
+            try transmit(at: t)
+            for delivery in net.deliveries(upTo: t) {
+                client.absorb(
+                    delivery.bytes, tMicros: delivery.arrivalMicroseconds)
+            }
+            // The renderer takes every picture at once.
+            while samplesSeen < client.samples.count {
+                let unit = client.samples[samplesSeen]
+                samplesSeen += 1
+                if unit.isIDR {
+                    client.core.noteVideoIrapEnqueued(frame: unit.frameNumber)
+                }
+            }
+            if t >= nextTickAt {
+                nextTickAt += 5_000
+                client.core.tick(now: ClientTimestamp(microseconds: t))
+            }
+            if t >= nextFeedbackAt {
+                nextFeedbackAt += 40_000
+                client.core.feedback.tick(now: ClientTimestamp(microseconds: t))
+            }
+            while client.forwarded < client.outbound.count {
+                back.send(from: 0, bytes: client.outbound[client.forwarded],
+                          now: t)
+                client.forwarded += 1
+            }
+            if t >= nextSampleAt {
+                nextSampleAt += 20_000
+                let seconds = Double(t) / 1e6
+                let bandwidth = path.phases.last { $0.start <= seconds }?
+                    .config.bandwidthBitsPerSecond ?? 0
+                outcome.samples.append(.init(
+                    seconds: seconds,
+                    rate: session.pacerRateBitsPerSecond,
+                    queueMilliseconds: bandwidth == 0 ? 0
+                        : Double(net.queuedByteCount(from: 1, at: t)) * 8_000
+                            / Double(bandwidth)))
+            }
+            t += stepMicros
+        }
+        outcome.framesDelivered = client.samples.count
+        outcome.refusedAsStale = Int(
+            client.demux.snapshotTotals().unsealFailures)
+        outcome.fallPurges = session.counters.fallPurges
+        outcome.estimator = session.estimatorStats
+        outcome.fecRegime = session.fecRegime
+        return outcome
+    }
+}

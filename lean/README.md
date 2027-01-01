@@ -188,6 +188,24 @@ queue, in every interleaving, with the renderer failing or stalling at any momen
 | `behind_means_asking` | Once everything on its way has landed, the client is asking for a keyframe or the renderer has the newest frame |
 | `one_keyframe_heals` | From any such state, one keyframe that gets through is shown and ends the asking |
 
+### Counting what was lost
+
+[`Ledger.lean`](Lyte/Ledger.lean) models the client's `SeqGapTracker` and the loss count in
+the host's `RateEstimator`. Datagrams, and the reports about them, may be lost, repeated,
+and reordered.
+
+| Theorem | Says |
+|---|---|
+| `late_is_not_lost` | A datagram that arrived before the newest report the host has heard was made is not counted as lost, however late it was |
+| `lost_is_new_holes` | The count is exactly the datagrams missing in the newest report, less those missing where the last second opened, and never below zero |
+| `reordering_is_not_loss` | If the newest report has nothing missing, nothing is counted |
+| `missing_is_holes` | The client's `missing` is the number of datagrams between the lowest and highest seen that it has not seen |
+| `refund_has_arrivals` | `missing` never falls by more than the datagrams that arrived, so the host refuses no honest report |
+
+The count can be too low. A datagram already missing when the last second opened, and
+filled since, takes one off it, so real loss can be hidden by as many datagrams as were
+late at that moment. The second opens at the newest report heard before it.
+
 All of them rest on Lean's three standard axioms only; the script fails otherwise.
 
 ## What is assumed
@@ -227,6 +245,12 @@ All of them rest on Lean's three standard axioms only; the script fails otherwis
   check it.
 - **The assembler's loss guesses,** which decide when to ask for a repair and never what
   is released, and the browser's playout, are left out.
+- **For counting loss,** that a late datagram is fewer than 4,096 behind the highest seen,
+  which the replay window already demands, that a report's totals are less than 2^31 from
+  those of the newest one heard before it, and that the client's 16-bit numbers in question
+  lie within 32,767 of each other. One channel is followed. The host adds the channels up,
+  and takes off video it dropped itself before sending; neither is modeled, nor is the cap
+  of 256 samples, past which the count covers less than a second.
 - **Fewer than 2^64 datagrams per channel.** Counters are natural numbers here and
   `UInt64` in Swift.
 
@@ -251,5 +275,6 @@ through the real code.
 | [`AssemblyCases`](AssemblyCases.lean) | [`LeanAssemblyTests`](../Wire/Tests/LyteWireTests/Video/LeanAssemblyTests.swift) | The frame assembler | 25,000 |
 | [`RepairCases`](RepairCases.lean) | [`LeanRepairTests`](../Client/Tests/LyteClientSessionTests/LeanRepairTests.swift) | The repair policy and the keyframe requester | 40,000 |
 | [`KeyframeCases`](KeyframeCases.lean) | [`LeanKeyframeTests`](../Client/Tests/LyteTransportTests/LeanKeyframeTests.swift) | The session core and the renderer handoff; no queued frame reaches its deadline, and messages arrive one at a time | 35,000 |
+| [`LedgerCases`](LedgerCases.lean) | [`LeanLedgerTests`](../SystemTests/Tests/LyteClientHostTests/LeanLedgerTests.swift) | The gap tracker, the report codec, and the rate estimator, through both wraps | 38,000 |
 
 That is strong evidence, not proof: they cover the runs they make.
