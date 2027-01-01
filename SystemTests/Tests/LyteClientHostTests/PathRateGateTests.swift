@@ -96,12 +96,72 @@ final class PathRateGateTests: XCTestCase {
         seconds: 54, demand: 35_000_000, goal: 30_000_000,
         scenes: [(10, 1_500_000), (26, 35_000_000)])
 
+    /// Wi-Fi as an access point plays it: about every `turn` ms it sends what
+    /// the link delivered as one aggregate at 300 Mbps, so a whole picture
+    /// lands at once however slow the link is.
+    private static func air(
+        _ turn: UInt64, _ name: String, mbps: UInt64, demand: Int,
+        goal: Int = 12_000_000, jitter: Int64 = 0
+    ) -> SimulatedPath {
+        SimulatedPath(
+            "air \(turn) ms, \(name)",
+            [(0, link(jitter: jitter)),
+             (2, link(jitter: jitter, mbps: mbps, queueMilliseconds: 400))],
+            demand: demand, goal: goal, airTurn: turn * 1_000)
+    }
+    /// An ordinary healthy Wi-Fi link: room to spare.
+    static let fastAir = [4, 8, 12].map {
+        air($0, "50 Mbps, asks 20", mbps: 50, demand: 20_000_000,
+            goal: 50_000_000)
+    } + [
+        air(8, "50 Mbps, asks 20, 0–5 ms jitter", mbps: 50,
+            demand: 20_000_000, goal: 50_000_000, jitter: 5_000),
+        air(8, "50 Mbps, asks 20, 0–20 ms jitter", mbps: 50,
+            demand: 20_000_000, goal: 50_000_000, jitter: 20_000),
+    ]
+    /// The same radio on a link the picture overruns, by much and by a
+    /// little.
+    static let slowAir = [UInt64(4), 8, 12].flatMap { turn in [
+        air(turn, "20 Mbps, asks 35", mbps: 20, demand: 35_000_000),
+        air(turn, "20 Mbps, asks 22", mbps: 20, demand: 22_000_000),
+        air(turn, "12 Mbps, asks 13", mbps: 12, demand: 13_000_000,
+            goal: 8_000_000),
+    ] } + [
+        air(8, "20 Mbps, asks 22, 0–5 ms jitter", mbps: 20,
+            demand: 22_000_000, jitter: 5_000),
+        air(8, "20 Mbps, asks 22, 0–20 ms jitter", mbps: 20,
+            demand: 22_000_000, jitter: 20_000),
+    ]
+    static let airSqueeze = [UInt64(4), 8, 12].map {
+        SimulatedPath(
+            "air \($0) ms, 50 → 8 → 50 Mbps",
+            [(0, link(mbps: 50)), (8, link(mbps: 8)), (20, link(mbps: 50))],
+            seconds: 50, demand: 35_000_000, goal: 30_000_000,
+            airTurn: $0 * 1_000)
+    }
+    /// A sender that wakes every half millisecond and hands the kernel all
+    /// the pacer allowed since.
+    static let batched = [
+        SimulatedPath(
+            "sent in 0.5 ms batches, 50 Mbps, film", [(0, link(mbps: 50))],
+            demand: 35_000_000, goal: 50_000_000, senderTurn: 500),
+        SimulatedPath(
+            "sent in 0.5 ms batches, 20 Mbps, deep queue",
+            [(0, link()), (2, link(mbps: 20, queueMilliseconds: 400))],
+            demand: 35_000_000, goal: 12_000_000, senderTurn: 500),
+        SimulatedPath(
+            "sent in 0.5 ms batches, 50 → 8 → 50 Mbps",
+            [(0, link(mbps: 50)), (8, link(mbps: 8)), (20, link(mbps: 50))],
+            seconds: 50, demand: 35_000_000, goal: 30_000_000,
+            senderTurn: 500),
+    ]
+
     static let table = [
         cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss,
         jitterAndMoreLoss, jitterFilm, squeeze, squeezeUnderLoss,
         squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
         heavyLossUnderJitter, slowJittery, wifiDwells, quietSqueeze,
-    ]
+    ] + fastAir + slowAir + airSqueeze + batched
 
     // MARK: - Loss, jitter and reordering are not congestion
 
@@ -285,6 +345,11 @@ final class PathRateGateTests: XCTestCase {
                     String(Int(outcome.samples[
                         $0..<min($0 + 25, outcome.samples.count)]
                         .map(\.queueMilliseconds).max() ?? 0))
+                }.joined(separator: " "))
+                print("  q95", [3.0, 8.0].map {
+                    String(Int(outcome.queueP95(
+                        from: $0, to: outcome.path.phases.count < 3
+                            ? .infinity : outcome.path.phases[1].start + 12)))
                 }.joined(separator: " "))
                 print("  ", outcome.estimator, outcome.fecRegime)
             }
