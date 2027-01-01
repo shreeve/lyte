@@ -15,6 +15,10 @@ Sparkle shows in the update window (docs/RELEASING.md).
   steady loss that Lyte repairs no longer stops the bitrate from climbing
   back.
 
+- **The Wi-Fi helper works right after an update.** The helper that keeps
+  sound smooth on Wi-Fi could stay off until Lyte was opened a second time.
+  If it ever can't do its job, the menu-bar menu says so.
+
 - **Clearer pairing and connection errors.** When a host doesn't answer,
   Lyte says which one and what to check instead of listing packet counts.
   Point at the message to see the counts.

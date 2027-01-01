@@ -4,6 +4,22 @@ import LyteHelperProtocol
 import LyteHelperSecurity
 import Synchronization
 
+/// What the agent menu tells the user about the helper.
+enum HelperHint: Equatable {
+    case needsApproval
+    /// The helper was asked to hold the radio and the radio stayed up.
+    case notWorking
+
+    var text: String {
+        switch self {
+        case .needsApproval:
+            "Approve the Lyte helper in System Settings → Login Items to quiet AWDL while streaming (smoother audio)"
+        case .notWorking:
+            "The Lyte helper isn't working, so sound may stutter on Wi-Fi"
+        }
+    }
+}
+
 /// App-side face of the privileged helper: registration via SMAppService
 /// (one-time user approval in System Settings → Login Items) and the XPC
 /// calls that bracket each stream. Fails soft everywhere — streaming never
@@ -24,7 +40,7 @@ final class HelperClient {
     /// reaches the helper, over a fresh connection if the old one died:
     /// launchd then respawns a helper that was killed mid-hold, and its
     /// startup reconcile restores the radio.
-    private var heldThisStream = false
+    private(set) var heldThisStream = false
     private var promptedThisRun = false
 
     /// The requirement the helper must satisfy, derived from this app's own
@@ -86,8 +102,18 @@ final class HelperClient {
                 try HelperClientRequirement.validateStaticCode(
                     at: embeddedHelper, satisfies: requirement)
             },
-            unregister: { try service.unregister() },
-            register: { try service.register() }
+            unregister: { finished in
+                // Only the completion-handler form reports when the old
+                // helper is gone and registering again is safe.
+                service.unregister { error in
+                    if let error {
+                        NSLog("lyte helper: unregister failed: \(error)")
+                    }
+                    finished()
+                }
+            },
+            register: { try service.register() },
+            pause: { Thread.sleep(forTimeInterval: 1) }
         ).run()
         NSLog("lyte helper: registration \(outcome), status "
             + "\(service.status.rawValue)")
@@ -117,7 +143,7 @@ final class HelperClient {
     /// helper needs approval, nil otherwise.
     func streamBegan(
         registration: RegistrationPosture = .ensure
-    ) -> String? {
+    ) -> HelperHint? {
         // Registration is app-lifecycle work: a stream may begin after an
         // external build removed the running bundle, so only query here.
         switch service.status {
@@ -132,7 +158,7 @@ final class HelperClient {
                 promptedThisRun = true
                 SMAppService.openSystemSettingsLoginItems()
             }
-            return "Approve the Lyte helper in System Settings → Login Items to quiet AWDL while streaming (smoother audio)"
+            return .needsApproval
         default:
             return nil
         }
