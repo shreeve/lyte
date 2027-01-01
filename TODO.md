@@ -72,6 +72,13 @@ live state: [HANDOFF.md](HANDOFF.md).
 
 ## Client
 
+- **Try a real helper update (before the next release).** #274 registers a
+  replaced helper on the first launch, and only its tests have shown it.
+  The app replaces the helper only when its code hash differs, so the trial
+  needs a local build whose `lyte-helperd` changed, signed with the release
+  identity ([signing](docs/MACOS-SIGNING.md)). Compare the two `CDHash`
+  values first. Swap it in, open Lyte once, and connect: the helper must run
+  and `awdl0` must be down, with no second launch and no new approval.
 - **Confirm the wake target live.** The jitter buffer now ignores the
   first hard cap's worth of packet numbers after a wake (the pre-roll burst
   Wi-Fi may land in several aggregates), which kept a unit trace at the
