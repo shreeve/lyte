@@ -7,9 +7,12 @@
 :root {
   color-scheme: light;
 
-  --brand-indigo: #0a3fb8;
-  --brand-blue:   #0068ea;
-  --brand-cyan:   #27c2fa;
+  --brand-indigo: #1c45bf;
+  --brand-blue:   #1a62f0;
+  --brand-cyan:   #59b8ff;
+
+  --headline-from: var(--brand-indigo);
+  --headline-via:  var(--brand-blue);
 
   --color-accent:        var(--brand-blue);
   --color-accent-hover:  oklch(from var(--color-accent) calc(l - 0.06) c h);
@@ -33,6 +36,9 @@
 
 html[data-theme="dark"] {
   color-scheme: dark;
+
+  --headline-from: var(--brand-blue);
+  --headline-via:  var(--color-accent);
 
   --color-accent:        oklch(from var(--brand-blue) calc(l + 0.08) c h);
   --color-accent-hover:  oklch(from var(--color-accent) calc(l + 0.06) c h);
@@ -114,7 +120,7 @@ html[data-theme="dark"] {
 }
 
 @utility brand-text {
-  background-image: linear-gradient(120deg, var(--brand-indigo), var(--brand-blue) 50%, var(--brand-cyan));
+  background-image: linear-gradient(120deg, var(--headline-from), var(--headline-via) 50%, var(--brand-cyan));
   background-clip: text;
   color: transparent;
 }

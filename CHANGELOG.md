@@ -6,6 +6,9 @@ Sparkle shows in the update window (docs/RELEASING.md).
 
 ## Unreleased
 
+- **A new icon.** A beam of light comes down, turns the corner, and widens
+  toward you, making an L. The menu bar wears the same mark.
+
 - **Clearer pairing and connection errors.** When a host doesn't answer,
   Lyte says which one and what to check instead of listing packet counts.
   Point at the message to see the counts.

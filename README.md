@@ -1,8 +1,9 @@
-<p align="center">
-  <img src="Client/AppIcon/lyte-icon.svg" alt="Lyte" width="160">
-</p>
-
-<h1 align="center">Lyte</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Client/AppIcon/lyte-lockup-dark.svg">
+    <img src="Client/AppIcon/lyte-lockup.svg" alt="Lyte" width="320">
+  </picture>
+</h1>
 
 <p align="center"><em>Streaming at the speed of Lyte.</em></p>
 

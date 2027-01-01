@@ -10,10 +10,10 @@ BREW =! 'brew install --cask shreeve/tap/lyte'
 
 FEATURES =! [
   { icon: 'monitor', title: 'A crisp, live picture', text: 'The host captures the screen straight from the GPU and encodes HEVC in hardware. Your Mac decodes it in hardware too. A still screen costs almost nothing to send.' }
-  { icon: 'keyboard', title: 'Your keys, Mac-style', text: '⌘C copies, ⌘S saves and ⌘Z undoes: ⌘ and a letter reaches Linux as Ctrl and that letter, in whatever keyboard layout you use.' }
-  { icon: 'volume', title: 'Sound', text: 'The host’s sound plays on your Mac, sent in 5 ms Opus packets. Mute either side on its own.' }
+  { icon: 'keyboard', title: 'Your keys, Mac-style', text: '⌘C copies, ⌘S saves, and ⌘Z undoes: ⌘ and a letter reaches Linux as Ctrl and that letter, in whatever keyboard layout you use.' }
+  { icon: 'volume', title: 'Sound', text: 'The host’s sound plays on your Mac, sent in 5 ms Opus packets. Mute either side on its own.' }
   { icon: 'clipboard', title: 'Clipboard and files', text: 'Share text and images both ways, host by host. Drop a file on the window to send it to a host that accepts files.' }
-  { icon: 'wifi', title: 'Steady on Wi-Fi', text: 'Error correction, targeted repair and congestion control recover from Wi-Fi spikes in seconds. Lyte reconnects when the host restarts or moves.' }
+  { icon: 'wifi', title: 'Steady on Wi-Fi', text: 'Error correction, targeted repair, and congestion control recover from Wi-Fi spikes in seconds. Lyte reconnects when the host restarts or moves.' }
   { icon: 'lock', title: 'Encrypted, and paired', text: 'Noise protects everything on the wire. Your Mac pairs with a PIN and remembers the host by its public key, even when its address changes.' }
 ]
 
@@ -25,7 +25,7 @@ STEPS =! [
 ]
 
 KEYS =! [
-  ['⌘ + letter', 'Ctrl and that letter on the host'], ['⌘⇧C · ⌘⇧V', 'Copy and paste in a Linux terminal'], ['⌥⌘C', 'Share Clipboard on or off']
+  ['⌘ + letter', 'Ctrl and that letter on the host'], ['⇧⌘C · ⇧⌘V', 'Copy and paste in a Linux terminal'], ['⌥⌘C', 'Share Clipboard on or off']
   ['⌥⌘I', 'Session stats'], ['⌘R · ⌘D', 'Reconnect, disconnect'], ['⇧⌘M · ⇧⌘H', 'Mute this Mac, mute the host']
 ]
 
@@ -86,7 +86,7 @@ export Home = component
         # Features.
         section id: 'features', class: 'border-t border-surface bg-surface'
           div class: 'mx-auto max-w-6xl px-5 py-24'
-            Heading eyebrow: 'What you get', title: 'As if it were in front of you', lead: 'Picture, sound, keyboard, pointer, clipboard and files, in one Mac window.'
+            Heading eyebrow: 'What you get', title: 'As if it were in front of you', lead: 'Picture, sound, keyboard, pointer, clipboard, and files, in one Mac window.'
             div class: 'mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3'
               for feature in FEATURES
                 Feature icon: feature.icon, title: feature.title, text: feature.text

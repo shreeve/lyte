@@ -1,46 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" role="img" aria-labelledby="title desc">
-  <title id="title">Lyte (small sizes)</title>
-  <desc id="desc">Two luminous translucent screens overlap on a rounded cobalt blue tile. Editable vector artwork with a transparent exterior.</desc>
-  <defs>
-    <linearGradient id="tile" x1="180" y1="960" x2="840" y2="64" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#001C58"/><stop offset=".45" stop-color="#0049D9"/><stop offset=".77" stop-color="#0076FA"/><stop offset="1" stop-color="#27C2FA"/>
-    </linearGradient>
-    <radialGradient id="shade" cx="0" cy="0" r="1" gradientTransform="translate(160 872) rotate(-49) scale(680 840)" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#001240" stop-opacity=".72"/><stop offset="1" stop-color="#00278A" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="rim" x1="704" y1="52" x2="320" y2="958" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#BAF8FF" stop-opacity=".78"/><stop offset=".25" stop-color="#4AAFFF" stop-opacity=".25"/><stop offset=".8" stop-color="#00165B" stop-opacity=".1"/><stop offset="1" stop-color="#00153F" stop-opacity=".65"/>
-    </linearGradient>
-    <linearGradient id="glass" x1="850" y1="225" x2="470" y2="650" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#C6FBFF" stop-opacity=".83"/><stop offset=".42" stop-color="#79DCFF" stop-opacity=".44"/><stop offset="1" stop-color="#1A9AFF" stop-opacity=".18"/>
-    </linearGradient>
-    <linearGradient id="smallGlass" x1="562" y1="458" x2="200" y2="760" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#BDF7FF" stop-opacity=".78"/><stop offset=".5" stop-color="#70D1FF" stop-opacity=".45"/><stop offset="1" stop-color="#3DAAFF" stop-opacity=".35"/>
-    </linearGradient>
-    <linearGradient id="edge" x1="650" y1="210" x2="450" y2="790" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF"/><stop offset=".45" stop-color="#E5FDFF"/><stop offset="1" stop-color="#A9F4FF"/>
-    </linearGradient>
-    <clipPath id="tileClip"><rect x="56" y="56" width="912" height="912" rx="212"/></clipPath>
-    <path id="rearScreen" d="M393 304 L842 224 Q864 220 864 243 L864 633 Q864 655 842 653 L393 621 Q376 620 376 601 L376 326 Q376 307 393 304 Z"/>
-    <path id="frontScreen" d="M191 505 L533 461 Q554 458 554 480 L554 774 Q554 795 533 793 L191 761 Q174 759 174 741 L174 526 Q174 508 191 505 Z"/>
-  </defs>
-  <g transform="translate(512 512) scale(0.9035) translate(-512 -512)">
-  <g id="background">
-    <rect x="56" y="56" width="912" height="912" rx="212" fill="url(#tile)"/>
-    <g clip-path="url(#tileClip)">
-      <rect x="56" y="56" width="912" height="912" fill="url(#shade)"/>
-    </g>
-    <rect x="58" y="58" width="908" height="908" rx="210" stroke="url(#rim)" stroke-width="4"/>
-  </g>
-  <g id="rear-screen">
-    <use xlink:href="#rearScreen" stroke="#42CDFF" stroke-width="44" opacity=".12"/>
-    <use xlink:href="#rearScreen" stroke="#7CEBFF" stroke-width="36" opacity=".2"/>
-    <use xlink:href="#rearScreen" fill="url(#glass)" stroke="url(#edge)" stroke-width="30" stroke-linejoin="round"/>
-  </g>
-  <g id="front-screen">
-    <use xlink:href="#frontScreen" stroke="#42CDFF" stroke-width="44" opacity=".12"/>
-    <use xlink:href="#frontScreen" stroke="#7CEBFF" stroke-width="36" opacity=".2"/>
-    <use xlink:href="#frontScreen" fill="url(#smallGlass)" stroke="url(#edge)" stroke-width="30" stroke-linejoin="round"/>
-  </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+<title>Lyte</title>
+<desc>A beam of light comes down a dark blue tile, turns the corner, and widens toward the right edge; its path is an L.</desc>
+<defs>
+<linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924">
+<stop offset="0" stop-color="#1C45BF"/>
+<stop offset="1" stop-color="#0A1F6B"/>
+</linearGradient>
+<linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="286" y1="100" x2="924" y2="740">
+<stop offset="0" stop-color="#4FB4FF"/>
+<stop offset="0.5" stop-color="#D3F1FF"/>
+<stop offset="0.72" stop-color="#fff"/>
+<stop offset="1" stop-color="#C4EAFF"/>
+</linearGradient>
+<clipPath id="c">
+<path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z"/>
+</clipPath>
+</defs>
+<path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z" fill="url(#tile)"/>
+<path d="M256 90 V438 C256 620.26 403.74 768 586 768 H934 V576 H586 C474.44 576 384 514.22 384 438 V90 Z" fill="url(#beam)" clip-path="url(#c)"/>
 </svg>
