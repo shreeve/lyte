@@ -36,6 +36,11 @@ final class PathRateGateTests: XCTestCase {
         "20 ± 10 ms, reordered", link(jitter: 20_000))
     static let jitterAndLoss = after2s(
         "20 ± 10 ms, reordered, 1% loss", link(jitter: 20_000, loss: 0.01))
+    static let jitterAndMoreLoss = after2s(
+        "20 ± 10 ms, reordered, 3% loss", link(jitter: 20_000, loss: 0.03))
+    static let jitterFilm = after2s(
+        "20 ± 10 ms, reordered, 1% loss, film",
+        link(jitter: 20_000, loss: 0.01), demand: 35_000_000)
     static let squeeze = SimulatedPath(
         "50 → 8 → 50 Mbps",
         [(0, link(mbps: 50)), (8, link(mbps: 8)), (20, link(mbps: 50))],
@@ -62,10 +67,14 @@ final class PathRateGateTests: XCTestCase {
         "20 Mbps, deep queue", link(mbps: 20, queueMilliseconds: 400),
         demand: 35_000_000, goal: 12_000_000)
     static let heavyLoss = after2s("20% loss", link(loss: 0.20))
+    static let heavyLossUnderJitter = after2s(
+        "20 ± 10 ms, reordered, 20% loss", link(jitter: 20_000, loss: 0.20))
 
     static let table = [
-        cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss, squeeze,
-        squeezeUnderLoss, squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
+        cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss,
+        jitterAndMoreLoss, jitterFilm, squeeze, squeezeUnderLoss,
+        squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
+        heavyLossUnderJitter,
     ]
 
     // MARK: - Loss, jitter and reordering are not congestion
@@ -87,6 +96,16 @@ final class PathRateGateTests: XCTestCase {
         }
     }
 
+    /// 3% loss does not pin the rate where a squeeze left it: FEC hides the
+    /// loss and delay is flat, so the climb goes on.
+    func testHiddenLossDoesNotPinTheClimbAfterASqueeze() throws {
+        let outcome = try PathSimulation.run(Self.squeezeUnderLoss)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToFall(to: 8_500_000, from: 8) ?? .infinity, 1.5)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToHold ?? .infinity, 15, outcome.row)
+    }
+
     // MARK: - Congestion still cuts the rate
 
     /// A squeeze from 50 to 8 Mbps under a picture that wants 35: the rate
@@ -103,12 +122,43 @@ final class PathRateGateTests: XCTestCase {
         XCTAssertLessThanOrEqual(outcome.keyframes, 3, outcome.row)
     }
 
-    /// One datagram in five lost is more than FEC hides.
-    func testHeavyLossStillCutsTheRate() throws {
-        let outcome = try PathSimulation.run(Self.heavyLoss)
+    /// Jitter does not hide a squeeze: the same cut, on time, when every
+    /// datagram is also 20 ± 10 ms late.
+    func testASqueezeUnderJitterIsBackedOffPromptly() throws {
+        let outcome = try PathSimulation.run(Self.squeezeUnderJitter)
         XCTAssertLessThanOrEqual(
-            outcome.secondsToFall(to: 25_000_000, from: 2) ?? .infinity, 6)
-        XCTAssertLessThanOrEqual(outcome.settledRate(), 5_000_000)
+            outcome.secondsToFall(to: 8_500_000, from: 8) ?? .infinity, 1.5,
+            outcome.row)
+        XCTAssertLessThanOrEqual(
+            outcome.queueP95(from: 12, to: 20), 60, outcome.row)
+    }
+
+    /// One datagram in five lost is more than FEC hides, in order or not.
+    func testHeavyLossStillCutsTheRate() throws {
+        for path in [Self.heavyLoss, Self.heavyLossUnderJitter] {
+            let outcome = try PathSimulation.run(path)
+            XCTAssertLessThanOrEqual(
+                outcome.secondsToFall(to: 25_000_000, from: 2) ?? .infinity,
+                6, outcome.row)
+            XCTAssertLessThanOrEqual(
+                outcome.settledRate(), 5_000_000, outcome.row)
+        }
+    }
+
+    /// A policer drops what is over its rate and delays nothing. The climb
+    /// under loss must not turn that into a wild swing: the rate is cut to
+    /// the link, returns to no more than about three times it, and most frames
+    /// arrive.
+    func testAPolicedLinkDoesNotSwingWildly() throws {
+        let outcome = try PathSimulation.run(Self.policed)
+        XCTAssertLessThanOrEqual(
+            outcome.secondsToFall(to: 13_000_000, from: 2) ?? .infinity, 4)
+        XCTAssertLessThanOrEqual(
+            outcome.rates(from: 6, to: 32).max() ?? .max, 33_000_000)
+        XCTAssertGreaterThanOrEqual(
+            outcome.framesDelivered, outcome.framesOffered * 85 / 100,
+            outcome.row)
+        XCTAssertLessThanOrEqual(outcome.keyframes, 15, outcome.row)
     }
 
     /// A standing queue is congestion however steady it is: the rate comes

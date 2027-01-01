@@ -2120,6 +2120,59 @@ final class RateEstimatorGateTests: XCTestCase {
             "residual below rung 3 must not mint rung-3 falls")
     }
 
+    /// Steady loss that FEC hides is the path's nature, not congestion: at
+    /// 4% with flat delay and no failed frame the rate climbs back at the
+    /// ordinary ≤10%/s, never at the recovery budget. At 7%, or once FEC
+    /// fails even mildly, it holds.
+    func testLossFecHidesDoesNotPinTheClimb() throws {
+        let estimator = makeEstimator()
+        let driver = EstimatorDriver(self, estimator)
+        var received: UInt32 = 0
+        var missing: UInt32 = 0
+        var frame: UInt32 = 0
+        func beat(lostPerHundred: UInt32, askedShards: Int = 0) throws
+            -> RateEstimatorVerdict {
+            received += 100 - lostPerHundred
+            missing += lostPerHundred
+            frame += 1
+            return driver.beat(
+                bottleneckMbps: Double(estimator.rateBitsPerSecond) / 1e6,
+                channels: lossLedger(received: received, missing: missing),
+                nacks: askedShards == 0 ? [] : [try FeedbackReport.NackEntry(
+                    frame: FrameNumber(rawValue: frame),
+                    missingShards: (0..<askedShards).map(UInt8.init))])
+        }
+        for _ in 0..<41 { _ = try beat(lostPerHundred: 0) }
+        for _ in 0..<160 { _ = try beat(lostPerHundred: 20) }
+        for _ in 0..<80 { _ = try beat(lostPerHundred: 7) }
+        let fallen = estimator.rateBitsPerSecond
+        XCTAssertLessThan(fallen, 14_000_000)
+        for _ in 0..<80 {
+            XCTAssertNil(try beat(lostPerHundred: 7).newRateBitsPerSecond,
+                         "past the climb band the rate holds")
+        }
+
+        for _ in 0..<41 { _ = try beat(lostPerHundred: 4) }
+        let start = estimator.rateBitsPerSecond
+        for _ in 0..<120 {
+            let before = estimator.rateBitsPerSecond
+            _ = try beat(lostPerHundred: 4)
+            XCTAssertLessThanOrEqual(
+                Double(estimator.rateBitsPerSecond), Double(before) * 1.003)
+        }
+        XCTAssertGreaterThanOrEqual(
+            Double(estimator.rateBitsPerSecond), Double(start) * 1.25,
+            "3 s of hidden 4% loss must climb")
+
+        // One shard in a hundred past FEC: mild, but FEC is not coping.
+        for _ in 0..<5 { _ = try beat(lostPerHundred: 4, askedShards: 20) }
+        let held = estimator.rateBitsPerSecond
+        for _ in 0..<40 {
+            _ = try beat(lostPerHundred: 4, askedShards: 1)
+            XCTAssertLessThanOrEqual(estimator.rateBitsPerSecond, held)
+        }
+    }
+
     /// Rung-3 post-FEC still falls and blocks climbs — the mild-residual
     /// climb gate must not open past the downshift threshold.
     func testRungThreePostFecStillBlocksTheClimb() throws {

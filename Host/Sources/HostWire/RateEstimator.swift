@@ -38,8 +38,10 @@
 //     - pre-FEC loss < 2% is clean, 2–10% HOLDS (FEC parity's band),
 //       > 10% falls ×(1 − loss/2);
 //     - post-FEC loss > 2% falls ×0.85 (not held: FEC did not absorb it);
-//     - rises need fresh delivery evidence, pre-FEC < 2%, post-FEC ≤ 2%,
-//       1 s after any fall: ≤10%/s toward the PROBE ceiling
+//     - rises need fresh delivery evidence, post-FEC ≤ 2% with pre-FEC
+//       < 2%, or post-FEC in its clean column with pre-FEC < 5% (loss FEC
+//       hides is the path's nature; a link that drops when overdriven
+//       stops the climb there), 1 s after any fall: ≤10%/s toward the PROBE ceiling
 //       min(ceiling, belief × probeHeadroomFactor) — or, while the rate
 //       sits under 90% of the rate an overuse fall left behind (for 10 s;
 //       any fall after that climb began cancels it),
@@ -210,6 +212,11 @@ extension RateEstimator {
 
     /// Pre-FEC loss fraction below which the window reads clean.
     static let lossCleanThreshold: Double = 0.02
+
+    /// Pre-FEC loss fraction below which the rate may still climb, at the
+    /// ordinary budget, while FEC hides the loss (post-FEC at or below
+    /// `postFecCleanThreshold`) and delay is flat.
+    static let lossClimbThreshold: Double = 0.05
 
     /// Pre-FEC loss fraction above which the rate falls ×(1 − loss/2).
     /// Between the two thresholds the rate HOLDS (FEC absorbs it).
@@ -1639,9 +1646,13 @@ public final class RateEstimator {
         } ?? config.ceilingBitsPerSecond
         let mildPostFec = postFecLossFraction > Self.postFecCleanThreshold
             && postFecLossFraction <= Self.postFecDownshiftThreshold
+        let lossClean = lossFraction < Self.lossCleanThreshold
+        let lossCoped = lossClean
+            ? postFecLossFraction <= Self.postFecDownshiftThreshold
+            : lossFraction < Self.lossClimbThreshold
+                && postFecLossFraction <= Self.postFecCleanThreshold
         guard rateBitsPerSecond < probeCeiling,
-              !overuse, lossFraction < Self.lossCleanThreshold,
-              postFecLossFraction <= Self.postFecDownshiftThreshold,
+              !overuse, lossCoped,
               let deliveredAt = lastDeliveryAt,
               now &- deliveredAt <= Self.upshiftEvidenceWindowNS,
               lastDownshiftAt.map({
@@ -1661,7 +1672,7 @@ public final class RateEstimator {
         }
         let elapsedSeconds = Double(now &- lastAdjustAt) / 1e9
         guard elapsedSeconds > 0 else { return nil }
-        let recoveryTarget = activeRecoveryTarget(now: now)
+        let recoveryTarget = lossClean ? activeRecoveryTarget(now: now) : nil
         let gain = recoveryTarget == nil
             ? Self.upshiftPerSecond : Self.recoveryUpshiftPerSecond
         let factor = 1 + gain * min(elapsedSeconds, 1)
