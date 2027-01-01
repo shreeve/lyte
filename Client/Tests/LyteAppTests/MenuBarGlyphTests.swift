@@ -2,10 +2,10 @@ import AppKit
 import XCTest
 @testable import LyteUI
 
-/// The menu-bar glyph is a system-tinted template of the icon's mark: a bar
-/// of light and the light it casts, joined into one L.
+/// The menu-bar glyph is a system-tinted template of the icon's mark: a beam
+/// that comes down, turns the corner, and runs right, as one L.
 final class MenuBarGlyphTests: XCTestCase {
-    func testTemplateGlyphIsOneJoinedL() throws {
+    func testTemplateGlyphIsOneBentBeam() throws {
         let glyph = MenuBarGlyph.image
         XCTAssertTrue(glyph.isTemplate)
         XCTAssertEqual(glyph.size, NSSize(width: 18, height: 18))
@@ -31,9 +31,10 @@ final class MenuBarGlyphTests: XCTestCase {
             }
         }
 
-        let bar = at(4, 4), cast = at(12, 15)
-        XCTAssertTrue(inked.contains(bar), "the bar stands at the top left")
-        XCTAssertTrue(inked.contains(cast), "its light reaches the lower right")
+        let bar = at(4, 4), foot = at(15, 13)
+        XCTAssertTrue(inked.contains(bar), "the beam starts at the top left")
+        XCTAssertTrue(inked.contains(foot), "it runs level to the right edge")
+        XCTAssertFalse(inked.contains(at(3, 15)), "it turns the corner in a curve")
         XCTAssertFalse(inked.contains(at(12, 5)), "nothing fills the L's open corner")
 
         var reached: Set<Pixel> = [bar]
@@ -44,6 +45,6 @@ final class MenuBarGlyphTests: XCTestCase {
                 if inked.contains(next), reached.insert(next).inserted { frontier.append(next) }
             }
         }
-        XCTAssertEqual(reached, inked, "the bar and its light are one shape")
+        XCTAssertEqual(reached, inked, "the beam is one shape")
     }
 }

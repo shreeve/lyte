@@ -1,29 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
 <title>Lyte</title>
-<desc>A bar of light on a blue wall casts its light across a dark floor; together they form an L.</desc>
+<desc>A beam of light comes down a dark blue tile, turns the corner, and widens toward the right edge; its path is an L.</desc>
 <defs>
-<linearGradient id="wall" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="640">
-<stop offset="0" stop-color="#2076FF"/>
-<stop offset="1" stop-color="#1250E0"/>
+<linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924">
+<stop offset="0" stop-color="#1C45BF"/>
+<stop offset="1" stop-color="#0A1F6B"/>
 </linearGradient>
-<linearGradient id="floor" gradientUnits="userSpaceOnUse" x1="512" y1="640" x2="512" y2="924">
-<stop offset="0" stop-color="#0B33AC"/>
-<stop offset="1" stop-color="#08227F"/>
+<linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="286" y1="100" x2="924" y2="740">
+<stop offset="0" stop-color="#4FB4FF"/>
+<stop offset="0.5" stop-color="#D3F1FF"/>
+<stop offset="0.72" stop-color="#fff"/>
+<stop offset="1" stop-color="#C4EAFF"/>
 </linearGradient>
-<radialGradient id="cast" gradientUnits="userSpaceOnUse" cx="416" cy="620" r="590">
-<stop offset="0" stop-color="#FFFFFF"/>
-<stop offset="0.35" stop-color="#CDEFFF"/>
-<stop offset="1" stop-color="#59B8FF"/>
-</radialGradient>
 <clipPath id="c">
 <path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z"/>
 </clipPath>
 </defs>
-<path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z" fill="url(#wall)"/>
-<g clip-path="url(#c)">
-<path d="M96 640 H324 L645.13 944 H96 Z" fill="url(#floor)"/>
-<path d="M928 640 H508 L1223.04 944 H928 Z" fill="url(#floor)"/>
-<path d="M320 638 H512 V640 L1227.04 944 H641.13 L320 640 Z" fill="url(#cast)"/>
-</g>
-<path d="M320 192 L512 192 L512 640 L320 640 Z" fill="#fff"/>
+<path d="M383.41 100 L640.59 100 C722.19 100 763 100 806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 C261 100 301.81 100 383.41 100 Z" fill="url(#tile)"/>
+<path d="M256 90 V438 C256 620.26 403.74 768 586 768 H934 V576 H586 C474.44 576 384 514.22 384 438 V90 Z" fill="url(#beam)" clip-path="url(#c)"/>
 </svg>
