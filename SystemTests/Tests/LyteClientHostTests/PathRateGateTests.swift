@@ -70,11 +70,31 @@ final class PathRateGateTests: XCTestCase {
     static let heavyLossUnderJitter = after2s(
         "20 ± 10 ms, reordered, 20% loss", link(jitter: 20_000, loss: 0.20))
 
+    /// A radio that scans: every 5 s it leaves its channel four times,
+    /// 70 to 100 ms each, a quarter of a second apart. Nothing is lost and
+    /// nothing is slow.
+    static let wifiDwells = SimulatedPath(
+        "Wi-Fi scan, 70–100 ms holes, film", [(0, link())],
+        seconds: 42, demand: 35_000_000, goal: 30_000_000, judgedFrom: 2,
+        radioHoles: (0..<8).flatMap { scan in
+            [70, 100, 80, 90].enumerated().map { hop, length in
+                let start = UInt64(2_500 + scan * 5_000 + hop * 250) * 1_000
+                return start..<(start + UInt64(length) * 1_000)
+            }
+        })
+    /// Film is caught by a squeeze, the screen goes quiet while it lasts,
+    /// and film returns before the link does.
+    static let quietSqueeze = SimulatedPath(
+        "50 → 8 → 50 Mbps, quiet screen in between",
+        [(0, link(mbps: 50)), (8, link(mbps: 8)), (34, link(mbps: 50))],
+        seconds: 54, demand: 35_000_000, goal: 30_000_000,
+        scenes: [(10, 1_500_000), (26, 35_000_000)])
+
     static let table = [
         cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss,
         jitterAndMoreLoss, jitterFilm, squeeze, squeezeUnderLoss,
         squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
-        heavyLossUnderJitter,
+        heavyLossUnderJitter, wifiDwells, quietSqueeze,
     ]
 
     // MARK: - Loss, jitter and reordering are not congestion
@@ -187,6 +207,15 @@ final class PathRateGateTests: XCTestCase {
                                         by: 25).map {
                     String(format: "%.1f",
                            Double(outcome.samples[$0].rate) / 1e6)
+                }.joined(separator: " "))
+                print("  encoder", outcome.encodedBytesPerSecond.map {
+                    String(format: "%.1f", Double($0) * 8 / 1e6)
+                }.joined(separator: " "))
+                print("  queue", stride(from: 0, to: outcome.samples.count,
+                                        by: 25).map {
+                    String(Int(outcome.samples[
+                        $0..<min($0 + 25, outcome.samples.count)]
+                        .map(\.queueMilliseconds).max() ?? 0))
                 }.joined(separator: " "))
                 print("  ", outcome.estimator, outcome.fecRegime)
             }
