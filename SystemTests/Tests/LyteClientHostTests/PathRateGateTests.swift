@@ -70,6 +70,12 @@ final class PathRateGateTests: XCTestCase {
     static let heavyLossUnderJitter = after2s(
         "20 ± 10 ms, reordered, 20% loss", link(jitter: 20_000, loss: 0.20))
 
+    /// A slow link that stays slow, and whose jitter hides what its trains
+    /// measure.
+    static let slowJittery = SimulatedPath(
+        "8 Mbps, 20 ± 10 ms, 1% loss, film",
+        [(0, link()), (2, link(jitter: 20_000, loss: 0.01, mbps: 8))],
+        seconds: 62, demand: 35_000_000, goal: 5_000_000)
     /// A radio that scans: every 5 s it leaves its channel four times,
     /// 70 to 100 ms each, a quarter of a second apart. Nothing is lost and
     /// nothing is slow.
@@ -94,7 +100,7 @@ final class PathRateGateTests: XCTestCase {
         cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss,
         jitterAndMoreLoss, jitterFilm, squeeze, squeezeUnderLoss,
         squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
-        heavyLossUnderJitter, wifiDwells, quietSqueeze,
+        heavyLossUnderJitter, slowJittery, wifiDwells, quietSqueeze,
     ]
 
     // MARK: - Loss, jitter and reordering are not congestion
@@ -151,6 +157,23 @@ final class PathRateGateTests: XCTestCase {
             outcome.row)
         XCTAssertLessThanOrEqual(
             outcome.queueP95(from: 12, to: 20), 60, outcome.row)
+    }
+
+    /// A screen that goes quiet inside a squeeze shows little of the link,
+    /// and the rate still never leaves what the link proved: the old rate
+    /// is not put back on trust. Film returns into a queue that stays
+    /// short, and the climb comes with the link.
+    func testAQuietScreenInsideASqueezeDoesNotForgetIt() throws {
+        for seed: UInt64 in 1...3 {
+            let outcome = try PathSimulation.run(Self.quietSqueeze, seed: seed)
+            XCTAssertLessThanOrEqual(
+                outcome.rates(from: 12, to: 34).max() ?? .max, 10_000_000,
+                outcome.row)
+            XCTAssertLessThanOrEqual(
+                outcome.queueP95(from: 12, to: 34), 30, outcome.row)
+            XCTAssertLessThanOrEqual(
+                outcome.secondsToHold ?? .infinity, 5, outcome.row)
+        }
     }
 
     /// One datagram in five lost is more than FEC hides, in order or not.

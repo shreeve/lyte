@@ -3501,88 +3501,58 @@ final class RateEstimatorGateTests: XCTestCase {
                 """)
     }
 
-    /// A restore is a hypothesis that the path is clean again. Loss on
-    /// the quiet stream refutes it: the rate is back under the rate it
-    /// was restored from as soon as the loss window leaves the clean band
-    /// (not at the 10% fall threshold, not after FEC's hold), and it
-    /// stays there while the loss continues. Only a fresh clean stretch
-    /// restores again.
-    func testRestoreOnAStillLossyPathIsWithdrawnPromptly() {
+    /// A rate that came back on a quiet screen answers to loss like any
+    /// other: one datagram in five lost takes it down within the fall
+    /// law's beat and nothing raises it while the loss lasts. Once the path
+    /// runs clean it comes back again.
+    func testLossAfterAQuietRecoveryTakesTheRateDownAgain() {
         let rig = QuietScreenRig(self)
         rig.collapse()
-        var restoredFrom = rig.estimator.rateBitsPerSecond
-        var restoredAt: UInt64?
-        for _ in 0..<2_400 where restoredAt == nil {
-            restoredFrom = rig.estimator.rateBitsPerSecond
-            rig.quietBeat()
-            if rig.restored { restoredAt = rig.driver.now }
-        }
-        XCTAssertNotNil(restoredAt, "the clean quiet path never restored")
-        XCTAssertLessThan(restoredFrom * 2, rig.preFallRate)
+        XCTAssertNotNil(rig.quietUntilRestored(limitSeconds: 15))
 
-        // One datagram in five lost.
         let lossStart = rig.driver.now
-        var withdrawnAfter: UInt64?
-        for _ in 0..<40 where withdrawnAfter == nil {
-            let verdict = rig.quietBeat(lost: 1)
-            if rig.estimator.rateBitsPerSecond <= restoredFrom {
-                XCTAssertEqual(verdict.change, .loss)
-                withdrawnAfter = rig.driver.now - lossStart
+        var fellAfter: UInt64?
+        for _ in 0..<40 where fellAfter == nil {
+            if rig.quietBeat(lost: 1).change == .loss {
+                fellAfter = rig.driver.now - lossStart
             }
         }
-        XCTAssertLessThanOrEqual(withdrawnAfter ?? .max, 150 * Self.ms,
-            """
-                20% loss left the restore standing \
-                \(withdrawnAfter.map { "for \($0 / Self.ms) ms" } ?? "for 1 s")
-                """)
+        XCTAssertLessThanOrEqual(fellAfter ?? .max, 600 * Self.ms)
+        var rate = rig.estimator.rateBitsPerSecond
         for _ in 0..<400 {
             rig.quietBeat(lost: 1)
-            XCTAssertLessThanOrEqual(
-                rig.estimator.rateBitsPerSecond, restoredFrom,
-                "a lossy path was restored again")
+            XCTAssertLessThanOrEqual(rig.estimator.rateBitsPerSecond, rate,
+                "the rate rose while one datagram in five was lost")
+            rate = rig.estimator.rateBitsPerSecond
         }
+        XCTAssertLessThanOrEqual(rate, rig.preFallRate / 4)
         XCTAssertNotNil(rig.quietUntilRestored(limitSeconds: 30),
-            "a quiet path that runs clean again must restore again")
+            "a quiet path that runs clean again must recover again")
     }
 
-    /// A quiet screen cannot see a path that came back slower. Motion
-    /// does: its trains read the path, its excess builds a queue, and the
-    /// restored rate falls to no more than it was restored from on the
-    /// first overuse verdict — an unproven rate does not wait out the fall
-    /// law's 500 ms persistence. The path has now answered under load, so
-    /// the next quiet stretch does not restore again.
-    func testMotionOnASlowerPathUndoesTheRestore() {
+    /// Motion on a path that came back slower takes the recovered rate down
+    /// to what the path carries, and the quiet screen after it stays there:
+    /// its own small trains now measure the slower path.
+    func testMotionOnASlowerPathHoldsThroughTheNextQuiet() {
         let rig = QuietScreenRig(self)
         rig.collapse()
-        var restoredFrom = rig.estimator.rateBitsPerSecond
-        var restored = false
-        for _ in 0..<2_400 where !restored {
-            restoredFrom = rig.estimator.rateBitsPerSecond
-            rig.quietBeat()
-            restored = rig.restored
-        }
-        XCTAssertTrue(restored, "the clean quiet path never restored")
+        XCTAssertNotNil(rig.quietUntilRestored(limitSeconds: 15))
 
-        // Motion on a path that now carries only 10 Mbps.
         var queue: UInt64 = 0
-        var withdrawnAfter: UInt64?
+        var fellAfter: UInt64?
         let motionStart = rig.driver.now
-        for _ in 0..<80 where withdrawnAfter == nil {
+        for _ in 0..<80 where fellAfter == nil {
             rig.motionBeat(pathMbps: 10, queueMicros: &queue)
-            if rig.estimator.rateBitsPerSecond <= restoredFrom {
-                withdrawnAfter = rig.driver.now - motionStart
+            if rig.estimator.rateBitsPerSecond <= 10_000_000 {
+                fellAfter = rig.driver.now - motionStart
             }
         }
-        XCTAssertLessThanOrEqual(withdrawnAfter ?? .max, 100 * Self.ms,
-            """
-                motion on a 10 Mbps path left the restored rate standing \
-                \(withdrawnAfter.map { "for \($0 / Self.ms) ms" } ?? "for 2 s")
-                """)
-        // The queue drains; the screen goes quiet again on the slow path.
+        XCTAssertLessThanOrEqual(fellAfter ?? .max, 600 * Self.ms)
         for _ in 0..<1_200 {
             rig.quietBeat(pathMbps: 10)
-            XCTAssertLessThan(rig.estimator.rateBitsPerSecond, 25_000_000,
-                "a restore the path refuted under load was retried")
+            XCTAssertLessThanOrEqual(
+                rig.estimator.rateBitsPerSecond, 11_100_000,
+                "a quiet screen forgot what the path carries")
         }
     }
 

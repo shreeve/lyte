@@ -43,8 +43,7 @@
 //       hides is the path's nature; a link that drops when overdriven
 //       stops the climb there), 1 s after any fall: ≤10%/s toward the PROBE ceiling
 //       min(ceiling, belief × probeHeadroomFactor) — or, while the rate
-//       sits under 90% of the rate an overuse fall left behind (for 10 s;
-//       any fall after that climb began cancels it),
+//       sits under 90% of what it was before a standing queue cut it,
 //       `recoveryUpshiftPerSecond` back toward it. A crash (belief
 //       demoted below half the rate) arms no probe cadence: it located
 //       no wall. The probe ceiling still bounds every step to what
@@ -53,13 +52,6 @@
 //       above the delivery max: paced sends self-limit the measurement
 //       to ≈ the rate, so a max-derived cap would spiral to the floor.
 //       Only post-FEC < 0.5% (the clean column) updates lastGoodRate;
-//     - the QUIET RESTORE: a screen too quiet to send full trains cannot
-//       prove capacity, so once reports have read clean for 5 s on real
-//       traffic with no full train, the rate returns to the highest
-//       rate a fall left behind. Until trains prove it (belief ×
-//       probeHeadroomFactor ≥ rate) it is unproven: the first overuse
-//       verdict, pre-FEC loss past the clean band or post-FEC past the
-//       clean column falls to no higher than where it lifted from;
 //     - falls also need fresh delivery evidence OR standing pacer backlog;
 //       sparse keepalive (neither) freezes rather than ratcheting down,
 //       since the host never pads traffic just to probe.
@@ -72,8 +64,9 @@
 //       the pace recorded at its release: CENSORED (≈ or above the pace),
 //       HONEST (more than `censoredSampleMarginFraction` below it — the
 //       path stretched it) or COMPRESSED (≥ `stallBurstRateFactor` × pace,
-//       a drain). Any full train may RAISE the belief (capped at its pace);
-//       only honest ones vote in a fall anchor.
+//       a drain). Any train may RAISE the belief (capped at its pace), a
+//       short one only while the path keeps order; only full, honest ones
+//       vote in a fall anchor.
 //     - Invariant 2: the belief never ages; it demotes only at an
 //       executing fall, to a fresh honest median below it. Pressure must
 //       persist `beliefDemotionSustainNS` (a full fall-limiter window
@@ -139,6 +132,9 @@ extension RateEstimator {
     /// Trains below this packet count weigh ×0.5 in the max filter and
     /// get no anchor vote (short-train dispersion is noisy).
     static let minTrainPackets: Int = 8
+
+    /// How long one reordered train marks the path as reordering.
+    static let reorderMemoryNS: UInt64 = 1_000_000_000
 
     /// How many recent full-train samples the anchor medians span (raw
     /// and honest). 3 with 2 consecutive overuse reports: a genuine drop
@@ -249,27 +245,12 @@ extension RateEstimator {
     /// located wall, so it arms no cadence.
     static let crashDemotionFraction: Double = 0.5
 
-    /// The recovery climb: while the rate sits under
-    /// `recoveryTargetFraction` of the rate an overuse fall left behind,
-    /// rises run at this per-second budget instead of `upshiftPerSecond`
-    /// (1.0 ≈ ×2.7 per second compounded at the report cadence), still
-    /// capped per step by the probe ceiling.
+    /// The climb's budget while the rate is under `recoveryTargetFraction`
+    /// of what it was before a standing queue cut it (1.0 ≈ ×2.7 per second
+    /// compounded at the report cadence), still capped per step by the
+    /// probe ceiling.
     static let recoveryUpshiftPerSecond: Double = 1.0
     static let recoveryTargetFraction: Double = 0.9
-    /// How long a fall's pre-fall rate stays a recovery target.
-    static let recoveryTargetWindowNS: UInt64 = 10_000_000_000
-
-    /// A QUIET RESTORE returns the rate to what a fall left behind once,
-    /// for this long, every report has read clean (no inflation, pre-FEC
-    /// below `lossCleanThreshold`, post-FEC in the clean column) and no
-    /// full train has spoken: a screen whose frames cannot prove capacity.
-    /// The same hold the FEC regime takes to trust the path again.
-    static let quietRestoreCleanNS: UInt64 = 5_000_000_000
-    /// And only once the clean stretch carried this many datagrams: with
-    /// none lost in 3 / `lossCleanThreshold`, loss sits under the clean
-    /// band at 95% confidence. Silence is not a clean path.
-    static let quietRestoreEvidenceDatagrams =
-        Int((3 / lossCleanThreshold).rounded(.up))
 
     /// No upshift this long after a downshift (queue drain time).
     static let upshiftHoldAfterDownshiftNS: UInt64 = 1_000_000_000
@@ -369,9 +350,6 @@ public struct RateEstimatorStats: Equatable, Sendable {
     public var upshiftsCadenceHeld = 0
     /// Rises taken at the recovery budget toward a pre-fall rate.
     public var recoveryUpshifts = 0
-    /// Quiet restores to a pre-fall rate, and those fresh trouble undid.
-    public var quietRestores = 0
-    public var quietRestoreWithdrawals = 0
     /// Climbs admitted while post-FEC sat between the clean column and
     /// rung 3.
     public var upshiftsUnderMildPostFec = 0
@@ -558,25 +536,11 @@ public final class RateEstimator {
     private var recentHonestDeliveries = Deque<(at: UInt64, rate: Double)>()
     /// When the current overuse streak opened (invariant 2's clock).
     private var inflatedStreakSinceNS: UInt64?
-    /// The rate an overuse fall left behind, and until when the climb
-    /// may recover toward it at the recovery budget. Cleared on arrival,
-    /// on expiry, and by any fall after the recovery climb began (the
-    /// path pushed back).
-    private var recoveryTargetBits: Double?
-    private var recoveryTargetUntilNS: UInt64 = 0
-    private var recoveryClimbStarted = false
-    /// The highest rate a fall left behind, which a quiet restore returns
-    /// to; retired once the rate stands at `recoveryTargetFraction` of it
-    /// unrestored, or when motion's trains refute a restore.
-    private var restoreTargetBits: Double?
-    /// Set while a quiet restore holds the rate above what trains proved:
-    /// the rate it lifted. Cleared when the belief catches up (the rate is
-    /// back inside the probe ceiling) or by the fall that undoes it.
-    private var restoredFromBits: Double?
-    /// The current clean stretch: when it opened and the datagrams the
-    /// client counted received inside it.
-    private var cleanSinceNS: UInt64
-    private var cleanDatagrams = 0
+    /// The last train that arrived out of order.
+    private var reorderedAt: UInt64?
+    /// The highest rate a standing queue has cut, until the rate is back
+    /// at `recoveryTargetFraction` of it.
+    private var rateBeforeFall: Double?
 
     private struct DelaySample {
         var at: UInt64
@@ -669,7 +633,6 @@ public final class RateEstimator {
         self.rateBitsPerSecond = initial
         self.lastGoodRate = initial
         self.lastAdjustAt = now
-        self.cleanSinceNS = now
         self.ledger = [SendRecord?](
             repeating: nil, count: Self.sendLedgerCapacity
         )
@@ -741,7 +704,7 @@ public final class RateEstimator {
         stats.reportsIngested += 1
         expireWindows(now: now)
 
-        let (newMissing, newReceived) = absorbChannelLedgers(report, now: now)
+        let (newMissing, _) = absorbChannelLedgers(report, now: now)
         let newNackShards = absorbNacks(
             report, recusedFrames: recusedNackFrames, now: now
         )
@@ -757,12 +720,6 @@ public final class RateEstimator {
         let overuse = inflated
             && consecutiveInflatedReports >= Self.overuseConsecutiveReports
         if overuse { stats.overuseVerdicts += 1 }
-        if consecutiveInflatedReports > 0 || loss > .clean {
-            cleanSinceNS = now
-            cleanDatagrams = 0
-        } else {
-            cleanDatagrams += newReceived
-        }
 
         let oldRate = rateBitsPerSecond
         let change = applyControlLaw(
@@ -914,10 +871,7 @@ public final class RateEstimator {
         lastFullTrainAt = nil
         cadenceHoldUntilNS = 0
         cadenceBandFloorBits = .infinity
-        recoveryTargetBits = nil
-        recoveryClimbStarted = false
-        restoreTargetBits = nil
-        restoredFromBits = nil
+        rateBeforeFall = nil
     }
 
     /// The burst-budget window B = min(2/fps, 25 ms) in ns, shared with
@@ -1249,9 +1203,25 @@ public final class RateEstimator {
             let rate = Double(bytes) * 8 / spanSeconds
             lastDeliveryRate = rate
             lastDeliveryAt = now
-            // Only FULL trains vote or touch the belief: micro-trains
-            // measure their own pacing. Short trains still feed the
-            // windowed max (×0.5) and evidence freshness.
+            // Any train may RAISE the belief, capped at its pace: arriving
+            // faster than we sent is queue compression, proving only that
+            // the path carried our pace. While the path reorders, a few
+            // datagrams can land close together by chance and prove
+            // nothing.
+            let pace = Double(paceBits > 0 ? paceBits : rateBitsPerSecond)
+            if zip(train, train.dropFirst()).contains(where: {
+                $0.arrivalMicros > $1.arrivalMicros
+            }) { reorderedAt = now }
+            let reordering = reorderedAt.map {
+                now &- $0 <= Self.reorderMemoryNS
+            } ?? false
+            if train.count >= Self.minTrainPackets || !reordering,
+               min(rate, pace) > beliefBits ?? 0 {
+                beliefBits = min(rate, pace)
+                stats.beliefRaises += 1
+            }
+            // Only FULL trains vote against it: a few datagrams measure
+            // their own pacing.
             if train.count >= Self.minTrainPackets {
                 recentRawDeliveries.append((at: now, rate: rate))
                 if recentRawDeliveries.count > Self.overuseAnchorSampleCount {
@@ -1263,9 +1233,6 @@ public final class RateEstimator {
                 lastFullTrainAt = now
                 // Invariant 1: judged against the train's MAX recorded
                 // pace, the conservative side across a rate move.
-                let pace = Double(
-                    paceBits > 0 ? paceBits : rateBitsPerSecond
-                )
                 let honest = rate
                     < pace * (1 - Self.censoredSampleMarginFraction)
                 if honest {
@@ -1305,15 +1272,6 @@ public final class RateEstimator {
                         // hole, not the path. Purge those votes.
                         recentHonestDeliveries.removeAll()
                     }
-                }
-                // Any full train may RAISE the belief, capped at its
-                // pace: arriving faster than we sent is queue
-                // compression, proving only that the path carried our
-                // pace.
-                let sustainable = min(rate, pace)
-                if beliefBits.map({ sustainable > $0 }) ?? true {
-                    beliefBits = sustainable
-                    stats.beliefRaises += 1
                 }
             }
             stats.deliverySamples += 1
@@ -1496,11 +1454,6 @@ public final class RateEstimator {
                 * Double(Self.selfReferenceBacklogWindowNS) / 8e9
         ))
         let backlogStanding = pacerBacklogBytes >= backlogFloorBytes
-        if restoredFromBits != nil, let beliefBits,
-           beliefBits * Self.probeHeadroomFactor
-               >= Double(rateBitsPerSecond) {
-            restoredFromBits = nil
-        }
 
         let fallAllowed = lastDownshiftAt.map {
             now &- $0 >= Self.downshiftMinIntervalNS
@@ -1509,10 +1462,8 @@ public final class RateEstimator {
             overuse: overuse, loss: loss, lossFraction: lossFraction,
             backlogStanding: backlogStanding, now: now) {
             // No recent train and no standing backlog: keepalive cannot
-            // move the rate. A restored rate is unproven, and its undoing
-            // is one bounded step, not a ratchet.
+            // move the rate.
             guard hasFreshDeliveryEvidence(now: now) || backlogStanding
-                || restoredFromBits != nil
             else {
                 stats.sparseEvidenceHolds += 1
                 lastAdjustAt = now
@@ -1528,6 +1479,7 @@ public final class RateEstimator {
                     lossFraction: lossFraction,
                     postFecLossFraction: postFecLossFraction, now: now)
                 target = min(belief, rate) * Self.downshiftFactor
+                rateBeforeFall = max(rateBeforeFall ?? 0, rate)
             case .loss:
                 // GCC's loss response: a 20% loss window falls 10%, a 50%
                 // catastrophe 25% per beat.
@@ -1537,16 +1489,16 @@ public final class RateEstimator {
                 target = rate * Self.downshiftFactor
                 stats.postFecDownshifts += 1
             }
-            executeFall(to: clamp(Int(target)),
-                        armsRecoveryTarget: reason == .overuse, now: now)
+            rateBitsPerSecond = clamp(Int(target))
+            lastDownshiftAt = now
+            lastAdjustAt = now
+            stats.downshifts += 1
             return reason
         }
 
         if !overuse, loss == .clean {
             lastGoodRate = rateBitsPerSecond
         }
-
-        if quietRestore(now: now) { return .evidence }
 
         // Rise only on evidence (see the header), toward the PROBE
         // ceiling.
@@ -1576,8 +1528,11 @@ public final class RateEstimator {
         }
         let elapsedSeconds = Double(now &- lastAdjustAt) / 1e9
         guard elapsedSeconds > 0 else { return nil }
-        let recoveryTarget = loss < .coping
-            ? activeRecoveryTarget(now: now) : nil
+        if let before = rateBeforeFall, Double(rateBitsPerSecond)
+            >= before * Self.recoveryTargetFraction {
+            rateBeforeFall = nil
+        }
+        let recoveryTarget = loss < .coping ? rateBeforeFall : nil
         let gain = recoveryTarget == nil
             ? Self.upshiftPerSecond : Self.recoveryUpshiftPerSecond
         let factor = 1 + gain * min(elapsedSeconds, 1)
@@ -1586,7 +1541,6 @@ public final class RateEstimator {
             // The recovery budget returns to the pre-fall rate, never
             // past it; above it the ordinary probe resumes.
             wanted = min(wanted, Int(recoveryTarget))
-            recoveryClimbStarted = true
             stats.recoveryUpshifts += 1
         }
         if wanted > probeCeiling, probeCeiling < config.ceilingBitsPerSecond {
@@ -1605,7 +1559,6 @@ public final class RateEstimator {
         overuse: Bool, loss: LossVerdict, lossFraction: Double,
         backlogStanding: Bool, now: UInt64
     ) -> RateEstimatorVerdict.Change? {
-        let restored = restoredFromBits != nil
         if overuse {
             // THE HONESTY LAW: what a censored sender cannot fake. Loss
             // corroborates at once, but for an echo: a hole that just
@@ -1615,8 +1568,7 @@ public final class RateEstimator {
             // median under the belief, or no standing backlog all testify;
             // standing backlog with only censored samples is us measuring
             // ourselves.
-            let persisted = restored
-                || now &- (inflatedStreakSinceNS ?? now)
+            let persisted = now &- (inflatedStreakSinceNS ?? now)
                     >= Self.beliefDemotionSustainNS
             let queueGrew = inflatedStreakStartMicros.map {
                 saturatingDifference(queuingDelayMicroseconds ?? 0, $0)
@@ -1629,10 +1581,8 @@ public final class RateEstimator {
             }
             noteHeldOveruse(persisted: persisted, now: now)
         }
-        // A restored rate is unproven: the first trouble undoes it.
-        guard loss == .failing || restored && loss > .clean else { return nil }
+        guard loss == .failing else { return nil }
         return lossFraction > Self.lossDownshiftThreshold
-            || restored && lossFraction >= Self.lossCleanThreshold
             ? .loss : .postFecLoss
     }
 
@@ -1701,98 +1651,6 @@ public final class RateEstimator {
             capacityBeliefBitsPerSecond: Int(belief),
             honestAnchorBitsPerSecond: honestAnchorRate.map(Int.init),
             streakAgeNS: inflatedStreakSinceNS.map { now &- $0 })
-    }
-
-    /// Every executing fall lands here. A fall that undoes a quiet
-    /// restore lands no higher than the rate the restore lifted and arms
-    /// no recovery climb; its target survives only while the screen is
-    /// still quiet (no full train judged the restore), so a clean stretch
-    /// may try again. Any other fall remembers the rate it left behind.
-    private func executeFall(
-        to rate: Int, armsRecoveryTarget: Bool, now: UInt64
-    ) {
-        if let restoredFromBits {
-            self.restoredFromBits = nil
-            stats.quietRestoreWithdrawals += 1
-            if lastFullTrainAt.map({
-                now &- $0 < Self.quietRestoreCleanNS
-            }) ?? false {
-                restoreTargetBits = nil
-            }
-            noteFallForRecovery(from: rateBitsPerSecond, now: now,
-                                armsTarget: false)
-            rateBitsPerSecond = min(rate, clamp(Int(restoredFromBits)))
-        } else {
-            restoreTargetBits = max(
-                restoreTargetBits ?? 0, Double(rateBitsPerSecond))
-            noteFallForRecovery(from: rateBitsPerSecond, now: now,
-                                armsTarget: armsRecoveryTarget)
-            rateBitsPerSecond = rate
-        }
-        lastDownshiftAt = now
-        lastAdjustAt = now
-        stats.downshifts += 1
-    }
-
-    /// The QUIET RESTORE (see `quietRestoreCleanNS`): the rate jumps back
-    /// to the restore target once the path has run clean on enough real
-    /// traffic, no full train could prove it, and no failed probe's
-    /// cadence says a wall stands below. The rate is then unproven until
-    /// the belief catches up. Returns true when it fired.
-    private func quietRestore(now: UInt64) -> Bool {
-        guard restoredFromBits == nil,
-              let target = restoreTargetBits else { return false }
-        guard Double(rateBitsPerSecond)
-                < target * Self.recoveryTargetFraction else {
-            restoreTargetBits = nil
-            return false
-        }
-        let trainsSilent = lastFullTrainAt.map {
-            now &- $0 >= Self.quietRestoreCleanNS
-        } ?? true
-        guard trainsSilent,
-              now &- cleanSinceNS >= Self.quietRestoreCleanNS,
-              cleanDatagrams >= Self.quietRestoreEvidenceDatagrams,
-              now >= cadenceHoldUntilNS
-        else { return false }
-        restoredFromBits = Double(rateBitsPerSecond)
-        rateBitsPerSecond = clamp(Int(target))
-        lastAdjustAt = now
-        stats.upshifts += 1
-        stats.quietRestores += 1
-        return true
-    }
-
-    /// Every executing fall passes through here. A fall after the
-    /// recovery climb began means the path pushed back: the target is
-    /// dropped. Otherwise an overuse fall arms (or keeps) the target at
-    /// the highest pre-fall rate of the episode.
-    private func noteFallForRecovery(
-        from rateBefore: Int, now: UInt64, armsTarget: Bool
-    ) {
-        if recoveryClimbStarted {
-            recoveryTargetBits = nil
-            recoveryClimbStarted = false
-            return
-        }
-        guard armsTarget else { return }
-        let alive = activeRecoveryTarget(now: now) ?? 0
-        recoveryTargetBits = max(alive, Double(rateBefore))
-        recoveryTargetUntilNS = now &+ Self.recoveryTargetWindowNS
-    }
-
-    /// The live recovery target, or nil (none armed, expired, or the
-    /// rate is back within `recoveryTargetFraction` of it — which
-    /// retires it).
-    private func activeRecoveryTarget(now: UInt64) -> Double? {
-        guard let target = recoveryTargetBits else { return nil }
-        if now >= recoveryTargetUntilNS
-            || Double(rateBitsPerSecond) >= target * Self.recoveryTargetFraction {
-            recoveryTargetBits = nil
-            recoveryClimbStarted = false
-            return nil
-        }
-        return target
     }
 
     /// The FEC regime step law (see the header). Returns the new regime
