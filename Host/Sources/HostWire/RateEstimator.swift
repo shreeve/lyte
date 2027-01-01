@@ -27,7 +27,7 @@
 //     of late arrivals, so the difference is signed: a reordered datagram
 //     adds one where its gap showed and takes it back where it landed. POST-FEC LOSS — deduped
 //     (frame, shard) NACKs over the same window against video datagrams
-//     attempted; > 2% is rung 3. A NACKed shard the client then reports
+//     attempted; > 2% is rung 3. A NACKed shard the client also reports
 //     arriving was late, not lost, and a frame left missing no more than
 //     its parity was completed by FEC: neither counts.
 //   • CONTROL LAW — the verdicts decide WHEN; the CAPACITY BELIEF decides
@@ -611,6 +611,11 @@ public final class RateEstimator {
     /// (frame << 8 | shard) → last counted instant: the same shard
     /// re-NACKed across reports inside the window counts once.
     private var recentNackShards: [UInt64: UInt64] = [:]
+    /// Each frame's shards reported arriving, within `lossWindowNS` of the
+    /// last: the network may deliver that report before the NACK. Only sent
+    /// shards enter, so what is sent in the window bounds it.
+    private var arrivedShards:
+        [UInt32: (at: UInt64, shards: Set<UInt8>, parityShards: Int)] = [:]
     /// The last instant post-FEC loss sat at or above the clean
     /// threshold (or a NACK arrived) — the step-down hold's anchor.
     private var lastPostFecEvidenceAt: UInt64?
@@ -715,7 +720,7 @@ public final class RateEstimator {
         let newNackShards = absorbNacks(
             report, recusedFrames: recusedNackFrames, now: now
         )
-        let matched = matchDispersion(report)
+        let matched = matchDispersion(report, now: now)
         absorbDeliveryTrains(matched, now: now)
         let inflated = absorbDelay(matched, now: now)
         enforceEvidenceCaps()
@@ -994,6 +999,10 @@ public final class RateEstimator {
         for (key, at) in recentNackShards where now &- at > Self.lossWindowNS {
             recentNackShards.removeValue(forKey: key)
         }
+        for (frame, arrived) in arrivedShards
+        where now &- arrived.at > Self.lossWindowNS {
+            arrivedShards.removeValue(forKey: frame)
+        }
         recentHonestDeliveries.removeAll {
             now &- $0.at > Self.honestVoteWindowNS
         }
@@ -1017,14 +1026,16 @@ public final class RateEstimator {
         var videoAttempted = 0
         for stats in report.channels {
             // A first report contributes nothing this window. Neither does
-            // a counter regression (a client restart): `received` falls, or
-            // `missing` falls by more than the arrivals that could fill it.
+            // one a newer report overtook (`received` is behind), and the
+            // newer one stays the one to count from. A `missing` that falls
+            // by more than arrived is no client's ledger and is not counted.
             if let previous = previousChannelTotals[stats.channel.rawValue] {
                 let received = Int(Int32(
                     bitPattern: stats.received &- previous.received))
+                guard received >= 0 else { continue }
                 var missing = Int(Int32(
                     bitPattern: stats.missing &- previous.missing))
-                if received >= 0, missing >= -received {
+                if missing >= -received {
                     if stats.channel == .videoActive {
                         missing -= redeemHostDropCredits(upTo: missing)
                         videoAttempted += missing + received
@@ -1076,7 +1087,16 @@ public final class RateEstimator {
                 continue
             }
             var fresh = 0
-            for shard in nack.missingShards {
+            let arrived = arrivedShards[nack.frame.rawValue]
+            let lost = nack.missingShards.filter {
+                arrived?.shards.contains($0) != true
+            }
+            stats.nackShardsLate += nack.missingShards.count - lost.count
+            if let arrived, lost.count < nack.missingShards.count,
+               lost.count <= arrived.parityShards {
+                continue
+            }
+            for shard in lost {
                 let key = Self.nackKey(nack.frame.rawValue, shard)
                 if recentNackShards[key] == nil { fresh += 1 }
                 recentNackShards[key] = now
@@ -1098,7 +1118,13 @@ public final class RateEstimator {
     /// An original shard arrived. If the client had asked for it, it was
     /// late, not lost; and once its frame is missing no more than its
     /// parity, FEC completed the frame and none of its asks were loss.
-    private func absorbLateShard(frame: UInt32, shard: SentShard) {
+    private func absorbArrivedShard(
+        frame: UInt32, shard: SentShard, now: UInt64
+    ) {
+        arrivedShards[
+            frame, default: (now, [], shard.parityShards)
+        ].shards.insert(shard.index)
+        arrivedShards[frame]?.at = now
         guard recentNackShards.removeValue(
             forKey: Self.nackKey(frame, shard.index)) != nil,
             let asked = postFecWindow.lastIndex(where: {
@@ -1151,7 +1177,7 @@ public final class RateEstimator {
     }
 
     private func matchDispersion(
-        _ report: FeedbackReport
+        _ report: FeedbackReport, now: UInt64
     ) -> [MatchedSample] {
         guard let dispersion = report.dispersion else { return [] }
         var matched: [MatchedSample] = []
@@ -1165,7 +1191,7 @@ public final class RateEstimator {
                 continue
             }
             if let frame = record.deliveryFrame, let shard = record.shard {
-                absorbLateShard(frame: frame, shard: shard)
+                absorbArrivedShard(frame: frame, shard: shard, now: now)
             }
             if let pathChangedAtNS, record.sendNS < pathChangedAtNS {
                 stats.dispersionSamplesFromOldPath += 1

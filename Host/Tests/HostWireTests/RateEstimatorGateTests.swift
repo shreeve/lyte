@@ -597,11 +597,13 @@ final class RateEstimatorGateTests: XCTestCase {
     /// Reordering past the client's packet threshold NACKs shards that are
     /// only late. An asked shard whose arrival the client then reports was
     /// not lost, and a frame missing no more than its parity needed nothing
-    /// FEC could not give. Only what is left after that is post-FEC loss.
+    /// FEC could not give. Only what is left after that is post-FEC loss,
+    /// whichever of the two reports the network delivers first.
     func testNacksForLateShardsAreNotPostFecLoss() throws {
         /// 20 frames of 8 data and 2 parity shards; each has shards 0...3
-        /// asked for, then reported arriving `late`. Returns the fraction.
-        func play(late: [UInt8]) throws -> Double {
+        /// asked for, and reported arriving `late`, before the asking when
+        /// `overtaken`. Returns the fraction.
+        func play(late: [UInt8], overtaken: Bool = false) throws -> Double {
             let estimator = makeEstimator()
             var now: UInt64 = 0
             func ingest(
@@ -635,31 +637,58 @@ final class RateEstimatorGateTests: XCTestCase {
                         deliveryFrame: FrameNumber(rawValue: UInt32(frame)),
                         shard: .init(index: UInt8(shard), parityShards: 2))
                 }
-                received += 6
-                missing += 4
-                _ = ingest(
-                    received: received, missing: missing,
+                let asked = (received: received + 6, missing: missing + 4)
+                received += 6 + UInt32(late.count)
+                missing += 4 - UInt32(late.count)
+                let asking = { ingest(
+                    received: asked.received, missing: asked.missing,
                     arrived: (4..<10).map { frame * 10 + $0 },
                     nacks: [try FeedbackReport.NackEntry(
                         frame: FrameNumber(rawValue: UInt32(frame)),
-                        missingShards: [0, 1, 2, 3])])
+                        missingShards: [0, 1, 2, 3])]) }
+                if !overtaken { _ = try asking() }
                 now += 5 * Self.ms
-                received += UInt32(late.count)
-                missing -= UInt32(late.count)
                 fraction = ingest(
                     received: received, missing: missing,
                     arrived: late.map { frame * 10 + UInt16($0) })
+                if overtaken { fraction = try asking() }
             }
             return fraction
         }
-        XCTAssertEqual(try play(late: [0, 1, 2, 3]), 0)
-        XCTAssertEqual(try play(late: [1, 3]), 0,
-                       "two missing shards are inside two of parity")
         let attempted = Double(4_000 + 200)
-        XCTAssertEqual(try play(late: [2]), 60 / attempted,
-                       accuracy: 0.001)
+        for overtaken in [false, true] {
+            XCTAssertEqual(
+                try play(late: [0, 1, 2, 3], overtaken: overtaken), 0)
+            XCTAssertEqual(
+                try play(late: [1, 3], overtaken: overtaken), 0,
+                "two missing shards are inside two of parity")
+            XCTAssertEqual(
+                try play(late: [2], overtaken: overtaken), 60 / attempted,
+                accuracy: 0.001)
+        }
         XCTAssertEqual(try play(late: []), 80 / attempted,
                        accuracy: 0.001)
+    }
+
+    /// The network reorders reports too. One that a newer report overtook
+    /// says nothing new: counting from it again would charge a late
+    /// datagram twice and refund it once.
+    func testAnOvertakenReportDoesNotCountLossTwice() {
+        let estimator = makeEstimator()
+        func ingest(received: UInt32, missing: UInt32, at ms: UInt64) -> Double {
+            estimator.ingest(
+                report(samples: [], clientMicros: ms * 1_000,
+                       channels: lossLedger(received: received, missing: missing)),
+                now: ms * Self.ms, inRecovery: false).lossFraction
+        }
+        _ = ingest(received: 1_000, missing: 0, at: 25)
+        XCTAssertEqual(
+            ingest(received: 1_090, missing: 10, at: 50), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 1_050, missing: 0, at: 51), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(
+            ingest(received: 1_100, missing: 0, at: 75), 0, accuracy: 1e-9,
+            "all ten late datagrams arrived")
     }
 
     /// A late arrival is also a received datagram. A `missing` that falls

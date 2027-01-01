@@ -6,7 +6,7 @@ import LyteWireTestKit
 
 /// One network path for `PathSimulation` to play, and what a good session
 /// does on it. The host→client direction takes the impairment; the return
-/// path is clean.
+/// path shares only the jitter.
 struct SimulatedPath {
     /// The path from `start` seconds on; the first phase opens at 0.
     struct Phase {
@@ -158,7 +158,14 @@ enum PathSimulation {
                             config: $0.config)
             })
         var back = SimNet(
-            config: SimNetConfig(baseDelayMicroseconds: 2_000), seed: seed)
+            config: SimNetConfig(baseDelayMicroseconds: 2_000), seed: seed,
+            schedule: path.phases.map {
+                SimNetPhase(
+                    startMicroseconds: UInt64($0.start * 1e6),
+                    config: SimNetConfig(
+                        baseDelayMicroseconds: 2_000,
+                        jitterMicroseconds: $0.config.jitterMicroseconds))
+            })
         let vbv = EncoderVbvPolicy(config: EncoderVbvConfig(
             fps: fps, baselineMaxBitsPerSecond: ceilingBitsPerSecond,
             baselineVbvBits:
