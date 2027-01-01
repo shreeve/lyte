@@ -56,9 +56,14 @@ live state: [HANDOFF.md](HANDOFF.md).
   loss, one clock for a standing queue, and one memory of the rate before a
   fall. Prove of it in `lean/`, under stated assumptions about the network:
   the rate climbs back within a bounded time when delay is flat and repair
-  is coping; a standing queue cuts it within a bounded time; jitter within a
-  stated bound never cuts it; and it stays between the floor and the
-  ceiling.
+  is coping; a standing queue cuts it within a bounded time; jitter and
+  clumps within a stated bound never cut it; and it stays between the floor
+  and the ceiling.
+- **Clumps with heavy jitter.** With 20 ms of jitter on top of an access
+  point's 8 ms clumps, a fast link still falls about ten times in 30 s and a
+  20 Mbps link still settles near 32 (`PathRateGateTests`, the two "0–20 ms
+  jitter" rows). A report then ends inside most frames, and late shards
+  count as lost. Record one on pup's Wi-Fi before tuning for it.
 - **The encoder follows a recovery late.** After a squeeze the rate is back
   in about a second, and the encoder 10 to 20 s later: `EncoderVbvPolicy`
   loosens to the lowest ceiling of a 10 s window that opens with the first

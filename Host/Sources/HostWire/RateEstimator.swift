@@ -30,22 +30,26 @@
 //   • THE CAPACITY BELIEF — what the path has proved it carries. A paced
 //     sender never measures more than it sends, so samples are censored
 //     from above by our own pace.
-//     - Any train may RAISE it, capped at the pace recorded at its
+//     - A train may RAISE it, capped at the pace recorded at its
 //       release. It never ages.
 //     - Only a fall LOWERS it, to the median of fresh HONEST full trains:
 //       those more than `censoredSampleMarginFraction` below their pace,
 //       which the path, not we, slowed.
-//     - While the path reorders, one train is mostly jitter. Then
-//       `TrainFit`, a line through the last few seconds of them, speaks for
-//       all, up and down; until it has enough trains, nothing raises the
-//       belief and single trains may still lower it.
+//     - While the AIR SHAPES the trains (one arrived out of order, or
+//       well above its pace, so a radio held it and let it go at once), one
+//       train measures the jitter or the air, not the path. Then `TrainFit`,
+//       a line through the latest of them, speaks for all, up and down;
+//       until it has enough trains, nothing raises a belief and single
+//       trains may still lower it.
 //   • CONTROL LAW — at most one fall per 500 ms, for one reason:
 //     - a STANDING QUEUE (inflation past the threshold on two reports
 //       running) falls to 0.85 × min(belief, rate), once loss shows too or
 //       it has stood `beliefDemotionSustainNS`. A queue that is draining
-//       (its delay halved, or a full train outran our pace) starts that
-//       clock over, up to `drainExcuseMicroseconds` of delay. Pressure
-//       whose only witness is our own backlog holds.
+//       (its delay is a quarter below its peak) starts that clock over; no
+//       train's speed does. Delay that stands flat holds the rate if our own
+//       backlog explains it, or if the air shapes the trains, when it may
+//       be a longer route: then only delay that grows, or passes
+//       `flatDelayExcuseMicroseconds`, is a queue.
 //     - FAILING LOSS falls by half the loss, or ×0.85 if only FEC's
 //       leftovers fail. Once it has failed for `lossOutlastsFallsNS` it is
 //       the path's own, and the rate falls to the share that arrives.
@@ -122,16 +126,21 @@ extension RateEstimator {
     /// get no anchor vote (short-train dispersion is noisy).
     static let minTrainPackets: Int = 8
 
-    /// How long one reordered train marks the path as reordering.
-    static let reorderMemoryNS: UInt64 = 1_000_000_000
+    /// How long one train that the air shaped marks the path.
+    static let shapedMemoryNS: UInt64 = 1_000_000_000
 
-    /// How many trains a reordering path needs before they say how fast it
-    /// is, and how old and how many they may be. Averaging 32 leaves
-    /// ± 10 ms of jitter about a fifth of a small train's span; a few
-    /// seconds of them, far less.
+    /// How many trains that the air shaped it takes to say how fast the path
+    /// is, and how many may. Averaging 32 leaves ± 10 ms of jitter about a
+    /// fifth of a small train's span.
     static let trainFitMinTrains = 32
     static let trainFitMaxTrains = 256
-    static let trainFitWindowNS: UInt64 = 5_000_000_000
+
+    /// How long a train stays in the fit while there are enough without it.
+    /// An old one left at an older pace and holds a climb to it, so a clumped
+    /// train goes soon. Jitter takes far more than 32 trains to cancel well,
+    /// so a reordered one stays longer.
+    static let clumpedTrainMemoryNS: UInt64 = 2_000_000_000
+    static let jitteredTrainMemoryNS: UInt64 = 5_000_000_000
 
     /// How many recent full-train samples the anchor medians span (raw
     /// and honest). 3 with 2 consecutive overuse reports: a genuine drop
@@ -158,14 +167,13 @@ extension RateEstimator {
     /// one squeezed IDR's drain).
     static let selfReferenceBacklogWindowNS: UInt64 = 5_000_000
 
-    /// The longest delay a draining queue may still excuse. Wi-Fi scan
-    /// dwells run 70–100 ms; longer is an outage.
-    static let drainExcuseMicroseconds: Int64 = 150_000
+    /// The longest delay that may stand flat and still be a longer route.
+    /// Wi-Fi scan dwells run 70–100 ms; longer is an outage.
+    static let flatDelayExcuseMicroseconds: Int64 = 150_000
 
-    /// A full train at least this multiple of its pace is a COMPRESSED
-    /// drain: packets accumulated and were released together (above
-    /// pacing noise, far below any real AP drain).
-    static let drainRateFactor: Double = 1.25
+    /// A train at least this multiple of its pace was held and released
+    /// together: its speed is the air's, not the path's.
+    static let releasedTogetherFactor: Double = 1.25
 
     /// A full train measuring at or above (1 − this) × the pace
     /// recorded at its release is CENSORED — it measures our own
@@ -288,40 +296,81 @@ enum LossVerdict: Int, Comparable {
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 }
 
-/// How fast a path that jitters carries its trains. Jitter moves each
-/// datagram alone, so one train's span says little. Across many trains it
-/// cancels: the slope of arrival time over bytes sent, fitted by least
-/// squares with each train keeping its own start, is the path's.
+/// How fast a path carries trains that the air shaped. Jitter moves each
+/// datagram alone, and a radio holds them and lets them go in clumps, so one
+/// train's span says little. Across many trains both cancel: the slope of
+/// arrival time over bytes sent, fitted by least squares with each train
+/// keeping its own start, is the path's.
 private struct TrainFit {
-    private var trains = Deque<(at: UInt64, bits: Double, seconds: Double)>()
+    private struct Train {
+        /// Its latest report.
+        var at: UInt64
+        var frame: UInt32?
+        var inOrder: Bool
+        var lastSendNS: UInt64
+        var firstArrival: UInt64
+        var count = 0.0, sent = 0.0
+        var sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0
 
-    /// One train in send order: the wire bytes and arrival of each datagram.
-    mutating func add(
-        _ train: some Collection<(bytes: Int, arrivalMicros: UInt64)>,
-        now: UInt64
-    ) {
-        guard let base = train.first?.arrivalMicros else { return }
-        let count = Double(train.count)
-        var sent = 0.0, sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0
-        for datagram in train {
-            sent += Double(datagram.bytes) * 8
+        mutating func add(bytes: Int, arrivalMicros: UInt64) {
+            sent += Double(bytes) * 8
             let arrival = Double(
-                Int64(bitPattern: datagram.arrivalMicros &- base)) / 1e6
+                Int64(bitPattern: arrivalMicros &- firstArrival)) / 1e6
+            count += 1
             sumX += sent
             sumY += arrival
             sumXX += sent * sent
             sumXY += sent * arrival
         }
-        trains.append((at: now, bits: sumXX - sumX * sumX / count,
-                       seconds: sumXY - sumX * sumY / count))
+
+        var bits: Double { sumXX - sumX * sumX / count }
+        var seconds: Double { sumXY - sumX * sumY / count }
+    }
+    private var trains = Deque<Train>()
+
+    /// One train in send order, its datagrams no further apart than `gapNS`.
+    /// A report that ends inside a clumped train ends it between two clumps,
+    /// where the time is, so the next report's part goes on where this one
+    /// stopped. Not if either part is out of order: the datagrams that miss
+    /// a report are then the late ones, and joining them would read slow.
+    mutating func add(
+        _ datagrams: some Collection<(
+            bytes: Int, sendNS: UInt64, arrivalMicros: UInt64)>,
+        frame: UInt32?, gapNS: UInt64, now: UInt64
+    ) {
+        guard let first = datagrams.first else { return }
+        let inOrder = !zip(datagrams, datagrams.dropFirst()).contains {
+            $0.arrivalMicros > $1.arrivalMicros
+        }
+        let goesOn = trains.last.map {
+            $0.frame == frame && $0.inOrder && inOrder
+                && first.sendNS >= $0.lastSendNS
+                && first.sendNS - $0.lastSendNS <= gapNS
+        } ?? false
+        if !goesOn {
+            trains.append(Train(
+                at: now, frame: frame, inOrder: inOrder,
+                lastSendNS: first.sendNS, firstArrival: first.arrivalMicros))
+        }
+        let index = trains.count - 1
+        trains[index].at = now
+        for datagram in datagrams {
+            trains[index].add(bytes: datagram.bytes,
+                              arrivalMicros: datagram.arrivalMicros)
+            trains[index].lastSendNS = datagram.sendNS
+        }
         while trains.count > RateEstimator.trainFitMaxTrains {
             trains.removeFirst()
         }
     }
 
     mutating func expire(now: UInt64) {
-        while let first = trains.first,
-              now &- first.at > RateEstimator.trainFitWindowNS {
+        while let first = trains.first {
+            let memory = trains.count <= RateEstimator.trainFitMinTrains
+                ? RateEstimator.sampleWindowNS
+                : first.inOrder ? RateEstimator.clumpedTrainMemoryNS
+                : RateEstimator.jitteredTrainMemoryNS
+            guard now &- first.at > memory else { return }
             trains.removeFirst()
         }
     }
@@ -566,10 +615,10 @@ public final class RateEstimator {
     private var recentHonestDeliveries = Deque<(at: UInt64, rate: Double)>()
     /// When the current overuse streak opened.
     private var inflatedStreakSinceNS: UInt64?
-    /// The last train that arrived out of order, and what the trains say
-    /// together while the path reorders. A queue starts the fit over: what
-    /// stood before it says nothing about it.
-    private var reorderedAt: UInt64?
+    /// The last train that the air shaped, and what such trains say
+    /// together. A queue starts the fit over: what stood before it says
+    /// nothing about it.
+    private var shapedAt: UInt64?
     private var trainFit = TrainFit()
     /// Since when every report has found the loss failing.
     private var failingSinceNS: UInt64?
@@ -596,8 +645,6 @@ public final class RateEstimator {
     /// The worst inflation in the current streak; packets held through
     /// a dwell carry its length as delay, so this bounds the hole.
     private var inflatedStreakPeakMicros: Int64?
-    /// A full train of the report being read outran our pace.
-    private var trainOutranPace = false
     /// The freshest full train's raw measurement, for the fall's log.
     private var lastFullTrainRate: Double?
     private var lastFullTrainAt: UInt64?
@@ -640,7 +687,8 @@ public final class RateEstimator {
     }
     /// The frames heard of inside `lossWindowNS`.
     private var frameBooks: [UInt32: FrameBook] = [:]
-    /// The last instant post-FEC loss sat above the clean threshold (or a NACK arrived) — the step-down hold's anchor.
+    /// The last instant post-FEC loss sat above the clean threshold (or a
+    /// NACK arrived): the step-down hold's anchor.
     private var lastPostFecEvidenceAt: UInt64?
 
     // MARK: Control-law state
@@ -743,7 +791,6 @@ public final class RateEstimator {
             report, recusedFrames: recusedNackFrames, now: now
         )
         let matched = matchDispersion(report, now: now)
-        trainOutranPace = false
         absorbDeliveryTrains(matched, now: now)
         let inflated = absorbDelay(matched, now: now)
         enforceEvidenceCaps()
@@ -1257,23 +1304,24 @@ public final class RateEstimator {
             lastDeliveryAt = now
             // Any train may RAISE the belief, capped at its pace: arriving
             // faster than we sent is queue compression, proving only that
-            // the path carried our pace. While the path reorders, one
-            // train can land close together by chance and proves nothing;
-            // many of them together do.
+            // the path carried our pace. Where the air shapes trains, one
+            // can land close together by chance and proves nothing; many
+            // of them together do. The first of all has nothing to doubt.
             let pace = Double(paceBits > 0 ? paceBits : rateBitsPerSecond)
-            if zip(train, train.dropFirst()).contains(where: {
-                $0.arrivalMicros > $1.arrivalMicros
-            }) { reorderedAt = now }
-            let reordering = reorderedAt.map {
-                now &- $0 <= Self.reorderMemoryNS
-            } ?? false
-            if reordering {
+            if rate >= pace * Self.releasedTogetherFactor
+                || zip(train, train.dropFirst()).contains(where: {
+                    $0.arrivalMicros > $1.arrivalMicros
+                }) { shapedAt = now }
+            let shaped = pathIsShaped(now: now)
+            if shaped {
                 trainFit.add(
-                    train.lazy.map { ($0.bytes, $0.arrivalMicros) }, now: now)
+                    train.lazy.map { ($0.bytes, $0.sendNS, $0.arrivalMicros) },
+                    frame: train.first?.deliveryFrame, gapNS: gapNS, now: now)
             } else {
                 trainFit.removeAll()
             }
-            let proven = min(reordering ? trainFit.rate ?? 0 : rate, pace)
+            let proven = min(
+                shaped && beliefBits != nil ? trainFit.rate ?? 0 : rate, pace)
             if proven > beliefBits ?? 0 {
                 beliefBits = proven
                 stats.beliefRaises += 1
@@ -1311,9 +1359,6 @@ public final class RateEstimator {
                     // Censored (≈ our pace) or compressed (a drain):
                     // either way it can only prove capacity ≥ itself.
                     stats.censoredSamples += 1
-                    if rate >= pace * Self.drainRateFactor, !reordering {
-                        trainOutranPace = true
-                    }
                 }
             }
             stats.deliverySamples += 1
@@ -1415,19 +1460,15 @@ public final class RateEstimator {
             return false
         }
         queuingDelayMicroseconds = worstInflation
-        // Whatever a path that is draining stretched, it was not its
-        // speed.
-        if trainOutranPace { recentHonestDeliveries.removeAll() }
         if worstInflation > Self.overuseThresholdMicroseconds {
             if consecutiveInflatedReports == 0 {
                 openInflatedStreak(at: worstInflation, now: now)
             } else {
                 let peak = inflatedStreakPeakMicros ?? worstInflation
-                let halved = worstInflation <= peak / 2
+                let drained = worstInflation <= peak * 3 / 4
                     && peak - worstInflation
                         >= Self.overuseThresholdMicroseconds
-                if halved || trainOutranPace
-                    && worstInflation <= Self.drainExcuseMicroseconds {
+                if drained {
                     // The queue is draining: the path is outrunning what
                     // we offer, so the pressure this streak measured is
                     // spent. A real standing queue must persist again,
@@ -1447,6 +1488,12 @@ public final class RateEstimator {
         inflatedStreakPeakMicros = nil
         inflatedStreakSinceNS = nil
         return false
+    }
+
+    /// A radio is holding, reordering or clumping the trains: no one of them
+    /// measures the path.
+    private func pathIsShaped(now: UInt64) -> Bool {
+        shapedAt.map { now &- $0 <= Self.shapedMemoryNS } ?? false
     }
 
     /// The channel's minimum delay over its latest reports, back to where
@@ -1613,20 +1660,23 @@ public final class RateEstimator {
             // Ask for what a censored sender cannot fake. Loss
             // corroborates at once, but for an echo: a hole that just
             // closed leaves a percent or two of NACKs for frames that
-            // already drained. Otherwise the pressure must persist and not
-            // be purely self-explaining: a grown queue, a fresh honest
-            // median under the belief, or no standing backlog all testify;
-            // standing backlog with only censored samples is us measuring
-            // ourselves.
+            // already drained. Otherwise the pressure must persist, and a
+            // queue that grew or an outage speaks for itself. Flat delay
+            // does not where the air shapes the trains (a longer route
+            // looks the same), nor under standing backlog with only
+            // censored samples (us measuring ourselves).
             let persisted = now &- (inflatedStreakSinceNS ?? now)
                     >= Self.beliefDemotionSustainNS
             let queueGrew = inflatedStreakStartMicros.map {
                 saturatingDifference(queuingDelayMicroseconds ?? 0, $0)
                     >= Self.overuseThresholdMicroseconds
             } ?? false
-            let selfExplaining = backlogStanding && honestAnchorRate == nil
+            let selfExplaining = pathIsShaped(now: now)
+                || backlogStanding && honestAnchorRate == nil
+            let outage = queuingDelayMicroseconds ?? 0
+                > Self.flatDelayExcuseMicroseconds
             if loss >= .coping
-                || persisted && (queueGrew || !selfExplaining) {
+                || persisted && (queueGrew || outage || !selfExplaining) {
                 return .overuse
             }
             if persisted {

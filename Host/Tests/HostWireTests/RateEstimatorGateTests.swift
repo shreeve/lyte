@@ -229,6 +229,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let pace = Double(estimator.rateBitsPerSecond)
             let samples = train(
                 estimator, seqStart: driver.seq, count: 12,
+                frameNumber: UInt32(beat),
                 sendStartNS: driver.now - 60 * Self.ms,
                 sendSpacingNS: UInt64(1_152 * 8 / pace * 1e9),
                 bottleneckBitsPerSecond: min(pace, 12e6))
@@ -244,6 +245,75 @@ final class RateEstimatorGateTests: XCTestCase {
             }
         }
         XCTAssertLessThanOrEqual(highest, 17_000_000)
+    }
+
+    /// An access point that sends every 8 ms makes a 12 Mbps link's trains
+    /// land at 300 Mbps. Each says the path carried our pace; together they
+    /// say 12 Mbps, and the same whether or not a report cuts them in two.
+    /// From 5 Mbps the rate climbs to the link and settles near it.
+    func testClumpedTrainsTogetherMeasureThePath() {
+        for cut in [false, true] {
+            let outcome = climbBehindClumps(
+                everyMs: 25, beats: 1_600, linkMbps: 12, cut: cut)
+            XCTAssertGreaterThanOrEqual(outcome.settled, 10_500_000)
+            XCTAssertLessThanOrEqual(outcome.highest, 20_000_000)
+        }
+    }
+
+    /// A screen that changes ten times a second still shows a fast link
+    /// through those clumps, though few trains a second make the climb slow.
+    func testAFewTrainsASecondStillClimbBehindClumps() {
+        let outcome = climbBehindClumps(
+            everyMs: 100, beats: 300, linkMbps: 200, cut: false)
+        XCTAssertGreaterThanOrEqual(outcome.settled, 25_000_000)
+    }
+
+    /// One 12-shard frame every `everyMs`, from 5 Mbps, through a link and
+    /// then a radio that sends about every 8 ms. `cut`: a report ends after
+    /// each frame's first clump, and the next one carries the rest.
+    private func climbBehindClumps(
+        everyMs: UInt64, beats: Int, linkMbps: Double, cut: Bool
+    ) -> (settled: Int, highest: Int) {
+        let estimator = makeEstimator {
+            $0.ceilingBitsPerSecond = 50_000_000
+            $0.initialRateBitsPerSecond = 5_000_000
+        }
+        let driver = EstimatorDriver(self, estimator, now: 100 * Self.ms)
+        var random = SplitMix64(seed: 7)
+        var turn: UInt64 = 0
+        var highest = 0
+        for beat in 0..<beats {
+            driver.now += everyMs * Self.ms
+            driver.clientMicros += everyMs * 1_000
+            let pace = Double(estimator.rateBitsPerSecond)
+            let samples = train(
+                estimator, seqStart: driver.seq, count: 12,
+                frameNumber: UInt32(beat),
+                sendStartNS: driver.now - 60 * Self.ms,
+                sendSpacingNS: UInt64(1_152 * 8 / pace * 1e9),
+                bottleneckBitsPerSecond: min(pace, linkMbps * 1e6))
+            driver.seq += 12
+            var free: UInt64 = 0
+            for i in arrivals.indices {
+                while turn < arrivals[i] {
+                    turn += 6_000 + random.next() % 4_000
+                }
+                free = max(free + 31, turn)
+                arrivals[i] = free
+            }
+            let landed = arrivals
+            let first = cut
+                ? landed.firstIndex { $0 > landed[0] + 1_000 } ?? 12 : 12
+            for part in [0..<first, first..<12] where !part.isEmpty {
+                arrivals = Array(landed[part])
+                _ = estimator.ingest(
+                    report(samples: Array(samples[part]),
+                           clientMicros: driver.clientMicros),
+                    now: driver.now, inRecovery: false)
+            }
+            highest = max(highest, estimator.rateBitsPerSecond)
+        }
+        return (estimator.rateBitsPerSecond, highest)
     }
 
     func testUniformlySlowTrainStillVotesHonest() {
@@ -1393,13 +1463,10 @@ final class RateEstimatorGateTests: XCTestCase {
     // the AP queues everything, then drains it in one compressed burst —
     // nothing lost, nothing slow, the path merely time-shifted. Host-side
     // that cycle is textbook overuse (two inflated reports, an anchor, a
-    // fall twice a second forever). The gate
-    // refuses the fall when the evidence spells a CLOSED HOLE: streak
-    // peak ≤ 150 ms, a fresh full train at ≥ 1.25 × the standing rate
-    // (only accumulated-then-released packets can read above our own
-    // pace), and conservation (loss clean, zero post-FEC). Growth does
-    // NOT defeat it — rising dwells mimic growth — but a hole past the
-    // ceiling, a drain below the pace, or any loss falls as ever.
+    // fall twice a second forever). No fall comes of it: the pressure must
+    // persist half a second, and while trains land far above our pace, as
+    // only accumulated packets can, delay that stands flat is no queue.
+    // Delay past 150 ms, or any loss, falls as ever.
 
     /// Repeated sub-150 ms gap-burst cycles — the
     /// scan-stall cadence — must not move the rate ONCE. Each cycle:
@@ -3074,7 +3141,7 @@ final class RateEstimatorGateTests: XCTestCase {
         driver.prime()
         let before = estimator.capacityBeliefBitsPerSecond ?? 0
         // A hole closes: one compressed drain at 300 Mbps (≫ pace ×
-        // drainRateFactor). The belief may rise to ≈pace, never
+        // releasedTogetherFactor). The belief may rise to ≈pace, never
         // to the drain's instantaneous rate.
         driver.beat(bottleneckMbps: 300)
         let after = estimator.capacityBeliefBitsPerSecond ?? 0

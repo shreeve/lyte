@@ -319,6 +319,72 @@ final class PathRateGateTests: XCTestCase {
         XCTAssertLessThanOrEqual(outcome.queueP95(from: 12), 60, outcome.row)
     }
 
+    // MARK: - A clump measures the air, not the path
+
+    /// A radio that lets its datagrams go in clumps makes every train look
+    /// fast. The rate still settles at the link behind it, and over a few
+    /// runs the queue stays short and the picture keeps its frames. Film
+    /// that wants nearly twice the link overruns it again later in some
+    /// runs, and with 12 ms clumps that second queue takes longer to read.
+    func testClumpsDoNotHideASlowLink() throws {
+        let longestQueues: [String: Double] = [
+            "air 4 ms, 20 Mbps, asks 22": 60,
+            "air 8 ms, 20 Mbps, asks 22": 60,
+            "air 8 ms, 12 Mbps, asks 13": 60,
+            "air 12 ms, 20 Mbps, asks 22": 60,
+            "air 12 ms, 20 Mbps, asks 35": 120,
+            "air 8 ms, 20 Mbps, asks 22, 0–5 ms jitter": 60,
+        ]
+        XCTAssertTrue(Set(longestQueues.keys)
+            .isSubset(of: Self.slowAir.map(\.name)))
+        for path in Self.slowAir {
+            guard let longestQueue = longestQueues[path.name] else { continue }
+            let link = Int(path.phases[1].config.bandwidthBitsPerSecond!)
+            let outcomes = try (1...3).map {
+                try PathSimulation.run(path, seed: $0)
+            }
+            for outcome in outcomes {
+                XCTAssertLessThanOrEqual(
+                    outcome.settledRate(), link * 5 / 4, outcome.row)
+            }
+            XCTAssertLessThanOrEqual(
+                outcomes.reduce(0) { $0 + $1.queueP95(from: 8) } / 3,
+                longestQueue, path.name)
+            XCTAssertGreaterThanOrEqual(
+                outcomes.reduce(0) { $0 + $1.framesDelivered },
+                outcomes.reduce(0) { $0 + $1.framesOffered } * 96 / 100,
+                path.name)
+        }
+    }
+
+    /// An ordinary Wi-Fi link with room to spare costs the rate nothing,
+    /// however it clumps.
+    func testClumpsOnAFastLinkCostNothing() throws {
+        for path in Self.fastAir
+        where path.phases[1].config.jitterMicroseconds == 0 {
+            for seed: UInt64 in 1...2 {
+                let outcome = try PathSimulation.run(path, seed: seed)
+                XCTAssertEqual(outcome.secondsToHold, 0, outcome.row)
+                XCTAssertEqual(outcome.estimator.downshifts, 0, outcome.row)
+            }
+        }
+    }
+
+    /// The climb back from a squeeze behind such a radio waits neither for
+    /// one lucky train nor for the slow ones sent before it.
+    func testASqueezeBehindClumpsIsReturnedFrom() throws {
+        for path in Self.airSqueeze {
+            for seed: UInt64 in 1...2 {
+                let outcome = try PathSimulation.run(path, seed: seed)
+                XCTAssertLessThanOrEqual(
+                    outcome.rates(from: 12, to: 20).max() ?? .max, 18_000_000,
+                    outcome.row)
+                XCTAssertLessThanOrEqual(
+                    outcome.secondsToHold ?? .infinity, 12, outcome.row)
+            }
+        }
+    }
+
     /// Prints the whole table; `LYTE_PATH_TABLE=1` asks for it.
     func testPrintPathTable() throws {
         let environment = ProcessInfo.processInfo.environment
