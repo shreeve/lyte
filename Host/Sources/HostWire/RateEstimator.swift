@@ -167,8 +167,8 @@ extension RateEstimator {
     /// pacing noise, far below any real AP drain).
     static let drainRateFactor: Double = 1.25
 
-    /// A full train measuring at or above (1 − this) × the
-    /// pace recorded at its release is CENSORED — it measures our own
+    /// A full train measuring at or above (1 − this) × the pace
+    /// recorded at its release is CENSORED — it measures our own
     /// pacing, may raise the belief, and never votes in a fall anchor.
     static let censoredSampleMarginFraction: Double = 0.2
 
@@ -178,8 +178,8 @@ extension RateEstimator {
     /// probe. One millisecond requires evidence across pacer quanta.
     static let honestMinSendSpanNS: UInt64 = 1_000_000
 
-    /// How long overuse pressure must persist before an
-    /// uncorroborated fall may execute — a full fall-limiter window, so
+    /// How long overuse pressure must persist before an uncorroborated
+    /// fall may execute — a full fall-limiter window, so
     /// the evidence spans ≥2 windows. A dwell cannot sustain it.
     static let beliefDemotionSustainNS: UInt64 = 500_000_000
 
@@ -738,7 +738,7 @@ public final class RateEstimator {
         stats.reportsIngested += 1
         expireWindows(now: now)
 
-        let (newMissing, _) = absorbChannelLedgers(report, now: now)
+        let newMissing = absorbChannelLedgers(report, now: now)
         let newNackShards = absorbNacks(
             report, recusedFrames: recusedNackFrames, now: now
         )
@@ -1035,7 +1035,7 @@ public final class RateEstimator {
     /// Returns what the report added net of late arrivals.
     private func absorbChannelLedgers(
         _ report: FeedbackReport, now: UInt64
-    ) -> (missing: Int, received: Int) {
+    ) -> Int {
         var newMissing = 0
         var newReceived = 0
         var videoAttempted = 0
@@ -1068,7 +1068,7 @@ public final class RateEstimator {
                 videoAttempted: videoAttempted
             ))
         }
-        return (newMissing, newReceived)
+        return newMissing
     }
 
     /// Cancels up to `missing` video gaps against host-drop credits,
@@ -1640,14 +1640,14 @@ public final class RateEstimator {
             ? .loss : .postFecLoss
     }
 
-    /// The belief an overuse fall answers to: a fresh honest
-    /// median below it demotes it, so the fall lands on measured delivery;
-    /// with no honest evidence the fall is bounded multiplicative.
+    /// The belief an overuse fall answers to: a fresh honest median below
+    /// it demotes it, so the fall lands on measured delivery; with no honest
+    /// evidence the fall is bounded multiplicative.
     ///
-    /// A fall while probing ABOVE the belief it held, inside the demoted belief's
-    /// headroom band, is a failed probe and arms the cadence. A fall from at
-    /// or below the belief (the rate was only using capacity it had proven)
-    /// or a crash located no wall.
+    /// A fall while probing ABOVE the belief it held, inside the demoted
+    /// belief's headroom band, is a failed probe and arms the cadence. A
+    /// fall from at or below the belief (the rate was only using capacity it
+    /// had proven) or a crash located no wall.
     private func demoteBelief(now: UInt64) -> Double {
         let rate = Double(rateBitsPerSecond)
         let held = beliefBits ?? rate

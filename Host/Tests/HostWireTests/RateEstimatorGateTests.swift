@@ -3074,7 +3074,7 @@ final class RateEstimatorGateTests: XCTestCase {
         driver.prime()
         let before = estimator.capacityBeliefBitsPerSecond ?? 0
         // A hole closes: one compressed drain at 300 Mbps (≫ pace ×
-        // stallBurstRateFactor). The belief may rise to ≈pace, never
+        // drainRateFactor). The belief may rise to ≈pace, never
         // to the drain's instantaneous rate.
         driver.beat(bottleneckMbps: 300)
         let after = estimator.capacityBeliefBitsPerSecond ?? 0
