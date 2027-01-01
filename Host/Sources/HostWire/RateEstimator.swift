@@ -14,9 +14,11 @@
 //     span) into a 10 s windowed MAX (BBR's shape); trains shorter than
 //     `minTrainPackets` weigh ×0.5. Client decimation only drops interior
 //     samples, so the measurement errs low.
-//   • QUEUING DELAY — per report and channel, the minimum (arrival µs −
-//     send µs); the baseline is a 10 s rolling min per channel and the
-//     inflation is the MAX across channels. Per channel because
+//   • QUEUING DELAY — per channel, the delay floor: the minimum (arrival
+//     µs − send µs) over the latest reports that together span a report
+//     cadence and `delayFloorSamples` datagrams. A queue delays every
+//     datagram; jitter spares some. The baseline is a 10 s rolling min per
+//     channel and the inflation is the MAX across channels. Per channel because
 //     DSCP-aware bottlenecks give audio a fast lane that would mask a
 //     growing video queue. The clock offset cancels; skew is < 1 ms per
 //     window.
@@ -143,6 +145,15 @@ extension RateEstimator {
 
     /// Queuing-delay inflation that reads as overuse, µs.
     static let overuseThresholdMicroseconds: Int64 = 15_000
+
+    /// The fewest datagrams whose minimum delay is a floor. A NACK draws a
+    /// report of its own, and the one or two datagrams in it can all be
+    /// late: that is jitter, not a queue.
+    static let delayFloorSamples: Int = 8
+
+    /// The shortest stretch of reports whose minimum delay is a floor: the
+    /// fastest cadence the wire's reports keep.
+    static let delayFloorSpanNS: UInt64 = 25_000_000
 
     /// Consecutive inflated reports before the overuse verdict fires.
     static let overuseConsecutiveReports: Int = 2
@@ -542,6 +553,8 @@ public final class RateEstimator {
     private struct DelaySample {
         var at: UInt64
         var minDelayMicros: Int64
+        /// The datagrams the report's minimum is over.
+        var count: Int
     }
     /// Per-channel rolling baselines (see the header).
     private var delayBaselineWindows: [UInt8: [DelaySample]] = [:]
@@ -1327,15 +1340,17 @@ public final class RateEstimator {
         }
         var worstInflation: Int64 = 0
         var haveBaseline = false
-        var perChannelMin: [UInt8: Int64] = [:]
+        var perChannel: [UInt8: DelaySample] = [:]
         for sample in matched {
             let delay = Int64(bitPattern: sample.arrivalMicros)
                 &- Int64(bitPattern: sample.sendNS / 1_000)
-            if perChannelMin[sample.channel].map({ delay < $0 }) ?? true {
-                perChannelMin[sample.channel] = delay
-            }
+            var report = perChannel[sample.channel] ?? DelaySample(
+                at: now, minDelayMicros: delay, count: 0)
+            report.minDelayMicros = min(report.minDelayMicros, delay)
+            report.count += 1
+            perChannel[sample.channel] = report
         }
-        for (channel, reportMin) in perChannelMin {
+        for (channel, report) in perChannel {
             // The baseline is the lowest CORROBORATED delay: the
             // second-smallest report minimum in the window, so one
             // freak-fast report (receive-wake jitter) cannot pin the
@@ -1355,13 +1370,13 @@ public final class RateEstimator {
                 }
                 return second ?? lowest
             }
-            delayBaselineWindows[channel, default: []].append(
-                DelaySample(at: now, minDelayMicros: reportMin)
-            )
+            delayBaselineWindows[channel, default: []].append(report)
             guard let baseline else { continue }
             haveBaseline = true
+            let floor = delayFloor(channel: channel, now: now)
+                ?? report.minDelayMicros
             let inflation = saturatingDifference(
-                reportMin, min(baseline, reportMin))
+                floor, min(baseline, floor))
             worstInflation = max(worstInflation, inflation)
         }
         guard haveBaseline else {
@@ -1403,6 +1418,21 @@ public final class RateEstimator {
         inflatedStreakPeakMicros = nil
         inflatedStreakSinceNS = nil
         return false
+    }
+
+    /// The channel's minimum delay over its latest reports, back to where
+    /// they span `delayFloorSpanNS` and `delayFloorSamples` datagrams. A
+    /// full report at the ordinary cadence is its own floor.
+    private func delayFloor(channel: UInt8, now: UInt64) -> Int64? {
+        var floor: Int64?
+        var count = 0
+        for report in (delayBaselineWindows[channel] ?? []).reversed() {
+            if count >= Self.delayFloorSamples,
+               now &- report.at >= Self.delayFloorSpanNS { break }
+            floor = min(floor ?? report.minDelayMicros, report.minDelayMicros)
+            count += report.count
+        }
+        return floor
     }
 
     /// Starts invariant 2's persistence clock at this report.

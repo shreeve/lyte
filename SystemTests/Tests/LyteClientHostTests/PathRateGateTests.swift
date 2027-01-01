@@ -68,6 +68,25 @@ final class PathRateGateTests: XCTestCase {
         squeezeUnderLoss, squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
     ]
 
+    // MARK: - Loss, jitter and reordering are not congestion
+
+    /// Plenty of capacity behind 20 ± 10 ms of reordering jitter, with and
+    /// without 1% loss. FEC hides all of it, so the picture keeps every bit
+    /// it asks for: no fall toward the floor, no smeared text, no keyframe.
+    func testJitterAndLossOnAFastPathKeepThePictureSharp() throws {
+        for path in [Self.jitter, Self.jitterAndLoss] {
+            let outcome = try PathSimulation.run(path)
+            XCTAssertEqual(outcome.secondsToHold, 0, outcome.row)
+            XCTAssertGreaterThanOrEqual(
+                outcome.settledEncodedRate(),
+                path.demandBitsPerSecond * 9 / 10, outcome.row)
+            XCTAssertEqual(outcome.keyframes, 0, outcome.row)
+            XCTAssertGreaterThanOrEqual(
+                outcome.framesDelivered,
+                outcome.framesOffered * 99 / 100, outcome.row)
+        }
+    }
+
     // MARK: - Congestion still cuts the rate
 
     /// A squeeze from 50 to 8 Mbps under a picture that wants 35: the rate

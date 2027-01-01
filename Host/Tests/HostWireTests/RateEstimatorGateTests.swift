@@ -808,6 +808,59 @@ final class RateEstimatorGateTests: XCTestCase {
     // minimum: one anomalously-fast report is a witness awaiting its
     // partner, never the baseline itself.
 
+    /// Jitter spares some datagrams; a queue delays them all. Every NACK
+    /// draws its own report, so a reordering path sends many small ones
+    /// whose few datagrams can all be late. Those are jitter: with 20 ms of
+    /// it, and steady loss to corroborate any verdict, nothing falls. The
+    /// same jitter over a standing 40 ms queue still does.
+    func testJitterInSmallReportsIsNotAQueue() {
+        let estimator = makeEstimator()
+        var rng = SplitMix64(seed: 0x2001)
+        var now: UInt64 = 0
+        var seq = 0
+        var sent: UInt32 = 0
+        func beat(queueMicros: UInt64) -> RateEstimatorVerdict {
+            now += 5 * Self.ms
+            var samples: [FeedbackReport.Dispersion.Sample] = []
+            for _ in 0..<2 {
+                samples += train(
+                    estimator, seqStart: seq, count: 1,
+                    sendStartNS: now - Self.ms, bottleneckBitsPerSecond: 20e6,
+                    extraDelayMicros: queueMicros
+                        + UInt64(rng.int(in: 0...20_000)))
+                seq += 1
+            }
+            // A frame long enough to keep delivery evidence fresh.
+            if seq % 40 == 0 {
+                samples += train(
+                    estimator, seqStart: 30_000 + seq, count: 12,
+                    frameNumber: UInt32(seq), sendStartNS: now - Self.ms,
+                    bottleneckBitsPerSecond: 20e6, extraDelayMicros: queueMicros)
+            }
+            sent += 100
+            return estimator.ingest(
+                report(samples: samples, clientMicros: now / 1_000,
+                       channels: lossLedger(
+                           received: sent - sent / 100 * 3,
+                           missing: sent / 100 * 3)),
+                now: now, inRecovery: false)
+        }
+        for _ in 0..<2_000 {
+            let verdict = beat(queueMicros: 0)
+            XCTAssertFalse(verdict.overuse)
+            XCTAssertNil(verdict.newRateBitsPerSecond)
+        }
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+
+        let queued = now
+        while estimator.rateBitsPerSecond == Self.ceiling,
+              now - queued < 1_000 * Self.ms {
+            _ = beat(queueMicros: 40_000)
+        }
+        XCTAssertLessThanOrEqual(now - queued, 200 * Self.ms,
+            "a standing queue under jitter must still cut the rate")
+    }
+
     /// A steady path whose delay floor sits 25 ms above nominal; ONE
     /// freak report arrives 25 ms fast (the lucky receive wake). The
     /// old raw-min baseline adopted it and read every later report as
