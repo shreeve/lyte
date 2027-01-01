@@ -221,6 +221,19 @@ final class PathRateGateTests: XCTestCase {
         }
     }
 
+    /// Loss that no fall relieves does not take the rate down by half-steps
+    /// all the way: it is at the 2 Mbps floor within 11 s.
+    func testLossThatOutlastsTheFallsReachesTheFloorSoon() throws {
+        for path in [Self.heavyLoss, Self.heavyLossUnderJitter] {
+            for seed: UInt64 in [0x1055, 1, 2] {
+                let outcome = try PathSimulation.run(path, seed: seed)
+                XCTAssertLessThanOrEqual(
+                    outcome.secondsToFall(to: 2_050_000, from: 2) ?? .infinity,
+                    11, outcome.row)
+            }
+        }
+    }
+
     /// A policer drops what is over its rate and delays nothing. The climb
     /// under loss must not turn that into a wild swing: the rate is cut to
     /// the link, returns to no more than about three times it, and most frames

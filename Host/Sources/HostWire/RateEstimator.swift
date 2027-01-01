@@ -207,6 +207,9 @@ extension RateEstimator {
     static let postFecCleanThreshold: Double = 0.005
     static let postFecDownshiftThreshold: Double = 0.02
 
+    /// Loss failing for this long has outlasted six falls.
+    static let lossOutlastsFallsNS: UInt64 = 3_000_000_000
+
     /// The loss accounting window.
     static let lossWindowNS: UInt64 = 1_000_000_000
 
@@ -579,8 +582,10 @@ public final class RateEstimator {
     /// stood before it says nothing about it.
     private var reorderedAt: UInt64?
     private var trainFit = TrainFit()
-    /// The highest rate a standing queue has cut, until the rate is back
-    /// at `recoveryTargetFraction` of it.
+    /// Since when every report has found the loss failing.
+    private var failingSinceNS: UInt64?
+    /// The highest rate that a standing queue or the path's own loss has
+    /// cut, until the rate is back at `recoveryTargetFraction` of it.
     private var rateBeforeFall: Double?
 
     private struct DelaySample {
@@ -758,6 +763,7 @@ public final class RateEstimator {
         let postFecLossFraction = currentPostFecLossFraction(now: now)
         let loss = LossVerdict(
             beforeFec: lossFraction, pastFec: postFecLossFraction)
+        failingSinceNS = loss == .failing ? failingSinceNS ?? now : nil
         let overuse = inflated
             && consecutiveInflatedReports >= Self.overuseConsecutiveReports
         if overuse { stats.overuseVerdicts += 1 }
@@ -914,6 +920,7 @@ public final class RateEstimator {
         cadenceHoldUntilNS = 0
         cadenceBandFloorBits = .infinity
         rateBeforeFall = nil
+        failingSinceNS = nil
     }
 
     /// The burst-budget window B = min(2/fps, 25 ms) in ns, shared with
@@ -1135,9 +1142,18 @@ public final class RateEstimator {
     }
 
     private func currentLossFraction() -> Double {
+        lossFraction(after: nil)
+    }
+
+    /// The loss no fall has answered yet.
+    private func lossSinceLastFall() -> Double {
+        lossFraction(after: lastDownshiftAt)
+    }
+
+    private func lossFraction(after start: UInt64?) -> Double {
         var missing = 0
         var received = 0
-        for sample in lossWindow {
+        for sample in lossWindow where start.map({ sample.at > $0 }) ?? true {
             missing += sample.missing
             received += sample.received
         }
@@ -1518,9 +1534,17 @@ public final class RateEstimator {
                 target = min(belief, rate) * Self.downshiftFactor
                 rateBeforeFall = max(rateBeforeFall ?? 0, rate)
             case .loss:
-                // GCC's loss response: a 20% loss window falls 10%, a 50%
-                // catastrophe 25% per beat.
-                target = rate * (1 - lossFraction / 2)
+                // Half the loss at first: a link we overran stops losing
+                // within a few such falls. Loss that outlasts them is the
+                // path's, so then the rate falls to the share that arrives.
+                let outlasted = failingSinceNS.map {
+                    now &- $0 >= Self.lossOutlastsFallsNS
+                } ?? false
+                target = rate * (1 - (outlasted
+                    ? lossSinceLastFall() : lossFraction / 2))
+                if outlasted {
+                    rateBeforeFall = max(rateBeforeFall ?? 0, rate)
+                }
                 stats.lossDownshifts += 1
             case .postFecLoss, .evidence:
                 target = rate * Self.downshiftFactor
