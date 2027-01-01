@@ -56,6 +56,8 @@ struct PathOutcome {
     /// Every keyframe after the opening one, by what demanded it.
     var keyframes = 0
     var fallPurges = 0
+    /// Datagrams that arrived too late for the client's replay window.
+    var refusedAsStale = 0
     var estimator = RateEstimatorStats()
     var fecRegime: FecRegime = .clean
 
@@ -116,6 +118,7 @@ struct PathOutcome {
             | \(seconds(secondsToHold)) to \(mbps(path.goalBitsPerSecond)) \
             | \(Int(queueP95(from: path.seconds - 8))) ms \
             | \(framesDelivered)/\(framesOffered) | \(keyframes) \
+            | \(refusedAsStale) \
             | \(estimator.downshifts) (\(estimator.lossDownshifts) loss, \
             \(estimator.postFecDownshifts) post-FEC) |
             """
@@ -123,8 +126,8 @@ struct PathOutcome {
 
     static let header = """
         | Path | Settled Mbps | Lowest | Encoder | Holds the goal after \
-        | Queue p95 | Frames | Keyframes | Falls |
-        |---|---|---|---|---|---|---|---|---|
+        | Queue p95 | Frames | Keyframes | Too late to open | Falls |
+        |---|---|---|---|---|---|---|---|---|---|
         """
 }
 
@@ -194,8 +197,22 @@ enum PathSimulation {
                     repeating: 0xAA, count: bytes - opening.count)
         }
 
+        func transmit(at instant: UInt64) throws {
+            try host.advance(to: instant)
+            for datagram in host.harness.take(where: { _ in true }) {
+                net.send(from: 1, bytes: datagram.bytes, now: instant)
+            }
+        }
+
         var t: UInt64 = 1_000
         while t < end {
+            // The host wakes when its pacer asks, not on this loop's grid:
+            // a late wake would pace below the rate under test.
+            while let wake = session.nextWake(now: host.nowMicroseconds * 1_000),
+                  (wake + 999) / 1_000 < t {
+                try transmit(at: max(
+                    (wake + 999) / 1_000, host.nowMicroseconds + 1))
+            }
             client.clock.advance(to: t)
             for delivery in back.deliveries(upTo: t) {
                 try host.absorb(delivery.bytes, clientMicros: t)
@@ -234,10 +251,7 @@ enum PathSimulation {
                     }
                 }
             }
-            try host.advance(to: t)
-            for datagram in host.harness.take(where: { _ in true }) {
-                net.send(from: 1, bytes: datagram.bytes, now: t)
-            }
+            try transmit(at: t)
             for delivery in net.deliveries(upTo: t) {
                 client.absorb(
                     delivery.bytes, tMicros: delivery.arrivalMicroseconds)
@@ -278,6 +292,8 @@ enum PathSimulation {
             t += stepMicros
         }
         outcome.framesDelivered = client.samples.count
+        outcome.refusedAsStale = Int(
+            client.demux.snapshotTotals().unsealFailures)
         outcome.fallPurges = session.counters.fallPurges
         outcome.estimator = session.estimatorStats
         outcome.fecRegime = session.fecRegime
