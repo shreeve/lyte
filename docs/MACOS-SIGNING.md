@@ -291,6 +291,26 @@ when the enabled helper is silent or stale: a rebuild re-signs the helper
 (changing its hash, so even a still-running old helper reads as stale), and
 launchd then refuses the old launch requirement with `EX_CONFIG`.
 
+To replace a registration, the app unregisters it, waits up to 10 seconds
+for the system to report it gone, and then registers. Registering sooner
+leaves the service unregistered. After each `register()` the app checks that
+the service is enabled, and tries up to five times if it is not.
+
+A development build's helper is refused while macOS holds the release copy's
+launch requirement. Once the copy in `/Applications` has registered, macOS
+can keep a requirement for a Developer ID signature, which an Apple
+Development signature never satisfies. launchd then reports `EX_CONFIG` or a
+"Launch Constraint Violation", and registering again from the development
+build does not replace the requirement. Sign the local build with the
+Developer ID instead (`Scripts/make-app.sh` honors `LYTE_SIGNING_IDENTITY`):
+
+```sh
+LYTE_SIGNING_IDENTITY="Developer ID Application: …" Scripts/make-app.sh
+```
+
+When the helper was asked to hold `awdl0` down and the interface is still up
+after about 15 seconds, the menu-bar menu says that the helper isn't working.
+
 Before any `register()`, the app validates the embedded helper on disk
 (`SecStaticCodeCheckValidity`, every architecture, strict). The helper must
 satisfy the app's own designated requirement with the helper's identifier.
