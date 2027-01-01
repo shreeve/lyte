@@ -57,6 +57,8 @@ public struct VideoChannelDatagram: Hashable, Sendable {
     /// Nil is the session's primary path; set only for path-validation
     /// challenges, which must travel on the exact unvalidated tuple.
     public let destination: FourTuple?
+    /// The envelope's fec field (shard index and geometry) on chan 2.
+    public var fec: UInt64 = 0
 }
 
 /// The crypto seam: exact header bytes as AAD, envelope for nonce
@@ -827,7 +829,8 @@ public final class VideoChannel {
             frameNumber: video.frameNumber,
             seq: envelope.seq,
             isKeyframe: video.isKeyframe,
-            destination: nil
+            destination: nil,
+            fec: video.fec
         )
     }
 

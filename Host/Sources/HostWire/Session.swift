@@ -1972,10 +1972,15 @@ public final class Session {
         let deliveryFrame: FrameNumber? =
             datagram.pacerClass == .freshVideo
                 ? datagram.frameNumber : nil
+        var shard: RateEstimator.SentShard?
+        if deliveryFrame != nil, case .reedSolomon(let index, let geometry)? =
+            try? FecField.decode(datagram.fec) {
+            shard = .init(index: index, parityShards: geometry.parityShards)
+        }
         estimator.noteSent(
             channel: datagram.pacerClass.sessionChannel, seq: datagram.seq,
             bytes: datagram.bytes.count, now: now,
-            deliveryFrame: deliveryFrame,
+            deliveryFrame: deliveryFrame, shard: shard,
             paceBitsPerSecond: paceBitsPerSecond
         )
     }

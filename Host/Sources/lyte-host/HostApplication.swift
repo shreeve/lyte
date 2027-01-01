@@ -973,7 +973,8 @@ static func printSessionBooks(
     \(s.openingExemptRepairsHonored) opening-exempt, \
     client-owned recovery; budget \(wire.repairBudgetMS) ms), \
     \(wire.estimatorStats.nackShardsCounted) post-FEC shards counted \
-    (\(wire.estimatorStats.nackShardsRecused) recused as self-drain), \
+    (\(wire.estimatorStats.nackShardsLate) arrived late, \
+    \(wire.estimatorStats.nackShardsRecused) recused as self-drain), \
     \(wire.estimatorStats.postFecDownshifts) rung-3 downshifts, \
     \(s.fecRegimeSteps) regime steps (final \(wire.fecRegime.rawValue)); \
     srtt \(wire.srttMicros.map { "\($0) µs" } ?? "—"), \

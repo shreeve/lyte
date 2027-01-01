@@ -25,7 +25,9 @@
 //     of late arrivals, so the difference is signed: a reordered datagram
 //     adds one where its gap showed and takes it back where it landed. POST-FEC LOSS — deduped
 //     (frame, shard) NACKs over the same window against video datagrams
-//     attempted; > 2% is rung 3.
+//     attempted; > 2% is rung 3. A NACKed shard the client then reports
+//     arriving was late, not lost, and a frame left missing no more than
+//     its parity was completed by FEC: neither counts.
 //   • CONTROL LAW — the verdicts decide WHEN; the CAPACITY BELIEF decides
 //     WHERE:
 //     - overuse (inflation > threshold on consecutive reports) falls to
@@ -368,6 +370,8 @@ public struct RateEstimatorStats: Equatable, Sendable {
     public var postFecDownshifts = 0
     /// Distinct (frame, shard) pairs the NACK sections named.
     public var nackShardsCounted = 0
+    /// Of those, the ones whose original then arrived.
+    public var nackShardsLate = 0
     /// FEC regime steps, both directions.
     public var regimeSteps = 0
 
@@ -448,6 +452,18 @@ public final class RateEstimator {
 
     // MARK: Send ledger
 
+    /// Which shard of its frame a fresh-video datagram carries, and how
+    /// many missing shards the frame's parity covers.
+    public struct SentShard: Equatable, Sendable {
+        public var index: UInt8
+        public var parityShards: Int
+
+        public init(index: UInt8, parityShards: Int) {
+            self.index = index
+            self.parityShards = parityShards
+        }
+    }
+
     private struct SendRecord {
         var key: UInt32
         var sendNS: UInt64
@@ -456,6 +472,8 @@ public final class RateEstimator {
         /// it remains delay evidence but is not a delivery-rate probe
         /// (audio/control/repair traffic is application-limited).
         var deliveryFrame: UInt32?
+        /// The shard it carries, which a NACK names.
+        var shard: SentShard?
         /// The pacer's rate when this datagram was released
         /// (invariant 1's classification input).
         var paceBitsPerSecond: Int
@@ -566,6 +584,7 @@ public final class RateEstimator {
 
     private struct PostFecSample {
         var at: UInt64
+        var frame: UInt32
         var shardCount: Int
     }
     private var postFecWindow: [PostFecSample] = []
@@ -618,6 +637,7 @@ public final class RateEstimator {
     public func noteSent(
         channel: ChannelId, seq: ChannelSeq, bytes: Int, now: UInt64,
         deliveryFrame: FrameNumber? = FrameNumber(rawValue: 0),
+        shard: SentShard? = nil,
         paceBitsPerSecond: Int? = nil
     ) {
         let key = UInt32(channel.rawValue) << 16 | UInt32(seq.rawValue)
@@ -626,7 +646,7 @@ public final class RateEstimator {
         }
         ledger[ledgerHead] = SendRecord(
             key: key, sendNS: now, bytes: bytes,
-            deliveryFrame: deliveryFrame?.rawValue,
+            deliveryFrame: deliveryFrame?.rawValue, shard: shard,
             paceBitsPerSecond: paceBitsPerSecond ?? rateBitsPerSecond
         )
         ledgerIndex[key] = ledgerHead
@@ -1029,23 +1049,50 @@ public final class RateEstimator {
     private func absorbNacks(
         _ report: FeedbackReport, recusedFrames: Set<UInt32>, now: UInt64
     ) -> Int {
-        var fresh = 0
+        var total = 0
         for nack in report.nacks {
             if recusedFrames.contains(nack.frame.rawValue) {
                 stats.nackShardsRecused += nack.missingShards.count
                 continue
             }
+            var fresh = 0
             for shard in nack.missingShards {
-                let key = UInt64(nack.frame.rawValue) << 8 | UInt64(shard)
+                let key = Self.nackKey(nack.frame.rawValue, shard)
                 if recentNackShards[key] == nil { fresh += 1 }
                 recentNackShards[key] = now
             }
+            if fresh > 0 {
+                postFecWindow.append(PostFecSample(
+                    at: now, frame: nack.frame.rawValue, shardCount: fresh))
+                total += fresh
+            }
         }
-        if fresh > 0 {
-            postFecWindow.append(PostFecSample(at: now, shardCount: fresh))
-            stats.nackShardsCounted += fresh
+        stats.nackShardsCounted += total
+        return total
+    }
+
+    private static func nackKey(_ frame: UInt32, _ shard: UInt8) -> UInt64 {
+        UInt64(frame) << 8 | UInt64(shard)
+    }
+
+    /// An original shard arrived. If the client had asked for it, it was
+    /// late, not lost; and once its frame is missing no more than its
+    /// parity, FEC completed the frame and none of its asks were loss.
+    private func absorbLateShard(frame: UInt32, shard: SentShard) {
+        guard recentNackShards.removeValue(
+            forKey: Self.nackKey(frame, shard.index)) != nil,
+            let asked = postFecWindow.lastIndex(where: {
+                $0.frame == frame && $0.shardCount > 0
+            })
+        else { return }
+        postFecWindow[asked].shardCount -= 1
+        stats.nackShardsLate += 1
+        let missing = postFecWindow.reduce(0) {
+            $0 + ($1.frame == frame ? $1.shardCount : 0)
         }
-        return fresh
+        if missing <= shard.parityShards {
+            postFecWindow.removeAll { $0.frame == frame }
+        }
     }
 
     private func currentLossFraction() -> Double {
@@ -1096,6 +1143,9 @@ public final class RateEstimator {
                   record.key == key else {
                 stats.dispersionSamplesUnmatched += 1
                 continue
+            }
+            if let frame = record.deliveryFrame, let shard = record.shard {
+                absorbLateShard(frame: frame, shard: shard)
             }
             if let pathChangedAtNS, record.sendNS < pathChangedAtNS {
                 stats.dispersionSamplesFromOldPath += 1

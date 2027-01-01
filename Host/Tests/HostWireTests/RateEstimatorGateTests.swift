@@ -594,6 +594,74 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
     }
 
+    /// Reordering past the client's packet threshold NACKs shards that are
+    /// only late. An asked shard whose arrival the client then reports was
+    /// not lost, and a frame missing no more than its parity needed nothing
+    /// FEC could not give. Only what is left after that is post-FEC loss.
+    func testNacksForLateShardsAreNotPostFecLoss() throws {
+        /// 20 frames of 8 data and 2 parity shards; each has shards 0...3
+        /// asked for, then reported arriving `late`. Returns the fraction.
+        func play(late: [UInt8]) throws -> Double {
+            let estimator = makeEstimator()
+            var now: UInt64 = 0
+            func ingest(
+                received: UInt32, missing: UInt32,
+                arrived: [UInt16], nacks: [FeedbackReport.NackEntry] = []
+            ) -> Double {
+                let samples = arrived.map {
+                    arrivals.append(Self.clockOffsetMicros + now / 1_000)
+                    return FeedbackReport.Dispersion.Sample(
+                        channel: .videoActive, seq: ChannelSeq(rawValue: $0),
+                        arrivalDeltaMicroseconds: 0)
+                }
+                return estimator.ingest(
+                    report(samples: samples, clientMicros: now / 1_000,
+                           channels: lossLedger(
+                               received: received, missing: missing),
+                           nacks: nacks),
+                    now: now, inRecovery: false).postFecLossFraction
+            }
+            _ = ingest(received: 1_000, missing: 0, arrived: [])
+            var received: UInt32 = 5_000
+            var missing: UInt32 = 0
+            var fraction = ingest(received: received, missing: 0, arrived: [])
+            for frame in UInt16(0)..<20 {
+                now += 20 * Self.ms
+                for shard in UInt16(0)..<10 {
+                    estimator.noteSent(
+                        channel: .videoActive,
+                        seq: ChannelSeq(rawValue: frame * 10 + shard),
+                        bytes: 1_152, now: now,
+                        deliveryFrame: FrameNumber(rawValue: UInt32(frame)),
+                        shard: .init(index: UInt8(shard), parityShards: 2))
+                }
+                received += 6
+                missing += 4
+                _ = ingest(
+                    received: received, missing: missing,
+                    arrived: (4..<10).map { frame * 10 + $0 },
+                    nacks: [try FeedbackReport.NackEntry(
+                        frame: FrameNumber(rawValue: UInt32(frame)),
+                        missingShards: [0, 1, 2, 3])])
+                now += 5 * Self.ms
+                received += UInt32(late.count)
+                missing -= UInt32(late.count)
+                fraction = ingest(
+                    received: received, missing: missing,
+                    arrived: late.map { frame * 10 + UInt16($0) })
+            }
+            return fraction
+        }
+        XCTAssertEqual(try play(late: [0, 1, 2, 3]), 0)
+        XCTAssertEqual(try play(late: [1, 3]), 0,
+                       "two missing shards are inside two of parity")
+        let attempted = Double(4_000 + 200)
+        XCTAssertEqual(try play(late: [2]), 60 / attempted,
+                       accuracy: 0.001)
+        XCTAssertEqual(try play(late: []), 80 / attempted,
+                       accuracy: 0.001)
+    }
+
     /// A late arrival is also a received datagram. A `missing` that falls
     /// by more than arrived is another ledger, not a refund: the report
     /// contributes nothing, and the loss already seen stands.
