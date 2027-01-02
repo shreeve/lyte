@@ -8,8 +8,8 @@
 // unordered against group 0, so the sender only sends mode=idle after that
 // one-shot is acknowledged (`ArqEvent.oneShotAcknowledged`). The receiver
 // therefore always holds the converged frame before it learns the session
-// went idle. Dormant in v1: the host has no convergence ratchet, so it
-// never sends the frame or mode=idle.
+// went idle. Dormant in v1: the host sharpens a still picture with
+// ordinary video frames and never sends this one or mode=idle.
 //
 // Mode transition (type 0x09), fixed 2 bytes:
 //

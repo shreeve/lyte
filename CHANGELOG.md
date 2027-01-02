@@ -26,6 +26,11 @@ Sparkle shows in the update window (docs/RELEASING.md).
   than the link could carry, and the picture fell behind your mouse. The
   bitrate settles at what the link carries.
 
+- **Text sharpens when the screen stops moving.** On a slow link, a page
+  stayed blurry long after you stopped scrolling or opened it. It sharpens
+  over the next two to four seconds, sooner on a faster link. It stops as
+  soon as anything on the screen changes.
+
 - **The Wi-Fi helper works right after an update.** The helper that keeps
   sound smooth on Wi-Fi could stay off until Lyte was opened a second time.
   If it ever can't do its job, the menu-bar menu says so.

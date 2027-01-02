@@ -4,7 +4,8 @@
 // sendFrame (or the probe file). Per poll it honors one session snapshot:
 // forced-IDR demands (served on a still screen by re-encoding the retained
 // frame), rate directives (no reset), the agreed chroma posture, the quiet
-// video posture, and pre-encode admission against the latency budget.
+// video posture, and pre-encode admission against the latency budget. A
+// picture that stops moving is sharpened as HostCore's StillRefiner says.
 
 import LyteIO
 import Foundation
@@ -104,6 +105,19 @@ final class DirectEyeLeg {
     static let logCheckIntervalMicros: UInt64 = 60_000_000
     private var lastDeliverySeconds = 0.0
     private(set) var keepalivesSent = 0
+    /// Sharpens a still picture; nil in file mode and under CQP, which
+    /// have no rate to fit it to.
+    private var refiner: StillRefiner?
+    private(set) var refinementsSent = 0
+    private(set) var refinementBytes = 0
+    /// The rate control the directives ask for, and what the encoder runs:
+    /// the same but while the refiner's budget is in force.
+    private struct RatePosture: Equatable {
+        var bitsPerSecond: Int64
+        var hrdBufferBits: Int64
+    }
+    private var livePosture: RatePosture
+    private var appliedPosture: RatePosture
     /// The video quiet ladder: engaged only under the key-16 agreement;
     /// every step and wake is announced (0x26).
     private var quietPacer = VideoQuietPacer()
@@ -182,6 +196,33 @@ final class DirectEyeLeg {
         self.eye = eye
         self.wire = wire
         self.file = file
+        livePosture = RatePosture(
+            bitsPerSecond: config.bitrateBitsPerSecond,
+            hrdBufferBits: Int64(EncoderHrd.bufferBits(
+                capBitsPerSecond: Int(config.bitrateBitsPerSecond),
+                fps: Self.fps, vbvBits: config.vbvBits)))
+        appliedPosture = livePosture
+        if wire != nil, config.bitrateBitsPerSecond > 0,
+           let vbvBits = config.vbvBits {
+            refiner = StillRefiner(
+                fps: Self.fps, protectableFrameBytes: vbvBits / 8)
+        }
+    }
+
+    /// Runs the encoder's next frame under `budget`, or under the live
+    /// posture when there is none.
+    private func applyPosture(
+        _ budget: StillRefiner.Budget?, to pipeline: EyePipeline
+    ) {
+        let posture = budget.map {
+            RatePosture(bitsPerSecond: Int64($0.bitsPerSecond),
+                        hrdBufferBits: Int64($0.hrdBufferBits))
+        } ?? livePosture
+        guard posture != appliedPosture else { return }
+        appliedPosture = posture
+        pipeline.setRateControl(
+            bitsPerSecond: posture.bitsPerSecond,
+            hrdBufferBits: posture.hrdBufferBits)
     }
 
     /// Opens the scanout before the session exists, so its geometry
@@ -336,8 +377,17 @@ final class DirectEyeLeg {
                SystemMonotonicClock.nowSeconds - lastDeliveryFailureSeconds
                    >= Self.refusedIdrRetrySeconds {
                 staticIdrWanted = false
+                let ceiling = snapshot?.frameByteCeiling ?? 0
+                applyPosture(
+                    refiner?.budgetForChange(frameByteCeiling: ceiling),
+                    to: pipeline)
                 let served: Void? = try pipeline.encodeRetained(forceIDR: true) {
                     bytes, keyframe in
+                    refiner?.noteEncoded(
+                        bytes: bytes.count,
+                        averageQP: pipeline.lastAverageQP,
+                        isKeyframe: keyframe, frameByteCeiling: ceiling,
+                        now: SystemMonotonicClock.nowSeconds)
                     deliverRearmingIdr(
                         bytes, keyframe: keyframe,
                         captureUs: lastEncodedCaptureUs)
@@ -386,6 +436,35 @@ final class DirectEyeLeg {
                 }
             }
             return false
+        }
+
+        /// On a beat whose pixels did not change: encodes the retained
+        /// picture again, sharper, if the refiner asks for it.
+        func refineStillPicture(
+            _ snapshot: SessionWire.LegSnapshot?
+        ) throws -> Bool {
+            guard refiner?.isSharpening == true, !staticIdrWanted,
+                  let wire, let snapshot,
+                  let budget = refiner?.refinement(
+                      frameByteCeiling: snapshot.frameByteCeiling,
+                      backlogNS: wire.videoAdmissionPosture.backlogWireTimeNS,
+                      now: SystemMonotonicClock.nowSeconds)
+            else { return false }
+            applyPosture(budget, to: pipeline)
+            let served: Void? = try pipeline.encodeRetained(forceIDR: false) {
+                bytes, keyframe in
+                let sent = deliver(bytes, keyframe: keyframe,
+                                   captureUs: lastEncodedCaptureUs)
+                // A refused frame ends it, like one without a QP.
+                refiner?.noteRefined(
+                    bytes: bytes.count,
+                    averageQP: sent ? pipeline.lastAverageQP : nil)
+                refinementsSent += 1
+                refinementBytes += bytes.count
+            }
+            guard served != nil else { return false }
+            lastDeliverySeconds = SystemMonotonicClock.nowSeconds
+            return true
         }
 
         /// Between observations: a retained frame may be owed, otherwise
@@ -442,11 +521,12 @@ final class DirectEyeLeg {
 
             // The cap becomes the next frame's VBR envelope; no reset.
             if let directive = snapshot?.directive {
-                pipeline.setRateControl(
+                livePosture = RatePosture(
                     bitsPerSecond: Int64(directive.maxBitsPerSecond),
                     hrdBufferBits: Int64(EncoderHrd.bufferBits(
                         capBitsPerSecond: directive.maxBitsPerSecond,
                         fps: Self.fps, vbvBits: directive.vbvBits)))
+                applyPosture(refiner?.budget, to: pipeline)
                 directivesApplied += 1
                 if directivesApplied == 1 {
                     print("""
@@ -529,10 +609,17 @@ final class DirectEyeLeg {
                 SystemMonotonicClock.nowMicroseconds - fingerprintStart
             maxStages.formMax(lastStages)
             guard pixelsChanged else {
+                do {
+                    if try refineStillPicture(snapshot) { continue }
+                } catch {
+                    lastError = "direct: still refinement: \(error)"
+                    return
+                }
                 if idle(snapshot) { continue } else { return }
             }
             changedObservations += 1
             lastActivitySeconds = SystemMonotonicClock.nowSeconds
+            refiner?.noteChange(now: lastActivitySeconds)
             // A queue at its latency budget gets no new frame; the reset
             // fingerprint re-observes the newest pixels next beat.
             if let wire {
@@ -554,8 +641,17 @@ final class DirectEyeLeg {
             do {
                 // 1-in-1-out: keyframe truth rides on the packet.
                 var deliverStart: UInt64 = 0
+                let ceiling = snapshot?.frameByteCeiling ?? 0
+                applyPosture(
+                    refiner?.budgetForChange(frameByteCeiling: ceiling),
+                    to: pipeline)
                 try pipeline.encodeFresh(forceIDR: forceIdr) {
                     bytes, keyframe in
+                    refiner?.noteEncoded(
+                        bytes: bytes.count,
+                        averageQP: pipeline.lastAverageQP,
+                        isKeyframe: keyframe, frameByteCeiling: ceiling,
+                        now: SystemMonotonicClock.nowSeconds)
                     deliverStart = SystemMonotonicClock.nowMicroseconds
                     lastEncodedCaptureUs = captureUs
                     deliverRearmingIdr(
@@ -583,6 +679,7 @@ final class DirectEyeLeg {
             directives_applied=\(directivesApplied), \
             static_idrs=\(staticIdrsServed), \
             keepalives=\(keepalivesSent), \
+            refinements=\(refinementsSent) (\(refinementBytes) B), \
             observations=\(observations), \
             skip_events=\(observationSkipEvents), \
             beats_skipped=\(skippedObservationBeats), \
