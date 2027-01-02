@@ -1106,6 +1106,8 @@ final class SessionWire {
             try flushOutbox()
         } catch {
             lock.unlock()
+            // The frame is queued: its fate is the sender thread's.
+            signalDrain()
             throw error
         }
         videoCommitLockHoldMaxNS = max(
@@ -1481,16 +1483,20 @@ final class SessionWire {
 
     /// One session note from a shell thread, under `lock`, skipped
     /// unless established; a service pass and flush follow so its sends
-    /// leave now. `before` runs under the lock either way.
+    /// leave now, and the sender thread is woken for the rest: what the
+    /// pacer or a full socket held back, and timers this armed sooner than
+    /// the one it sleeps to. `before` runs under the lock either way.
     private func withEstablishedSession(
         before: () -> Void = {},
         _ note: (Session, _ now: UInt64, _ hostMicroseconds: UInt64)
             -> [SessionEvent]
     ) {
         lock.lock()
-        defer { lock.unlock() }
         before()
-        guard let session else { return }
+        guard let session else {
+            lock.unlock()
+            return
+        }
         for event in note(
             session, SystemMonotonicClock.nowNanoseconds,
             SystemMonotonicClock.nowMicroseconds
@@ -1498,6 +1504,8 @@ final class SessionWire {
             execute(event)
         }
         serviceAndFlushLocked()
+        lock.unlock()
+        signalDrain()
     }
 
     /// Requires `lock`. A failure is recorded and printed; the drain

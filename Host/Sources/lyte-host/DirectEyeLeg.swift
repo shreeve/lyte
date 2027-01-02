@@ -325,7 +325,7 @@ final class DirectEyeLeg {
         }
 
         // The encoder opens once, in the chroma the client declares; the
-        // janitor above receives that declaration during the wait.
+        // sender thread receives that declaration during the wait.
         let chroma = awaitOpeningChroma()
 
         let pipeline: EyePipeline
