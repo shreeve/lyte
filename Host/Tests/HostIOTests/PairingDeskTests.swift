@@ -297,7 +297,8 @@ final class PairingDeskTests: XCTestCase {
     func testACrashedHostsSocketIsReplacedAndALiveOnesIsNot() throws {
         try FileManager.default.createDirectory(
             atPath: directory, withIntermediateDirectories: false)
-        FileManager.default.createFile(atPath: socketPath, contents: nil)
+        XCTAssertTrue(FileManager.default.createFile(
+            atPath: socketPath, contents: nil))
         let first = desk()
         pass(first)
         XCTAssertNoThrow(try connectRaw())

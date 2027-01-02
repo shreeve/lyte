@@ -96,7 +96,7 @@ final class PairingConnection {
         #if canImport(Darwin)
         let flags: Int32 = 0
         #else
-        let flags = Int32(MSG_NOSIGNAL.rawValue)
+        let flags = Int32(MSG_NOSIGNAL)
         #endif
         let bytes = Array((line + "\n").utf8)
         #if canImport(Darwin)

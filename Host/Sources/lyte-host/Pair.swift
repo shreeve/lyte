@@ -18,7 +18,7 @@ func pair(_ args: [String]) throws -> Int32 {
                 PairingLink.isUsableIPv4($0) ? $0 : nil
             }
         case "--help", "-h":
-            print(PairingCommand.usage)
+            Swift.print(PairingCommand.usage)
             return 0
         default:
             throw HostError("unknown argument \(flag) (try lyte-host pair --help)")
@@ -32,8 +32,10 @@ func pair(_ args: [String]) throws -> Int32 {
         addresses: HostAddress.current,
         interrupted: { lyteTerminationRequested != 0 },
         write: {
-            fputs($0, stdout)
-            fflush(stdout)
+            // Unstamped (this is no log), and at once: the countdown's line
+            // has no newline to flush it.
+            Swift.print($0, terminator: "")
+            fflush(nil)
         },
         now: { SystemMonotonicClock.nowNanoseconds }
     ).run()
