@@ -1,7 +1,8 @@
 // DirectEyeLeg: the host's capture leg. A phase-stable 60 Hz screen beat
 // drives HostEye's EyePipeline (scanout import, GPU pixel fingerprint,
 // blit, native VAAPI encode); access units go straight to the session's
-// sendFrame (or the probe file). Between beats the leg sleeps until a forced IDR is owed
+// sendFrame (or the probe file). HostCore's PixelReadPacer says which beats
+// read the pixels. Between beats the leg sleeps until a forced IDR is owed
 // or the session ends. On every pass it honors one session snapshot:
 // forced-IDR demands (served on a still screen by re-encoding the retained
 // frame), rate directives (no reset), the agreed chroma posture, the quiet
@@ -360,6 +361,8 @@ final class DirectEyeLeg {
         }
 
         var samplingCadence = ScreenSamplingCadence()
+        var pixelReads = PixelReadPacer()
+        var pixelReadCount: UInt64 = 0
         var observations: UInt64 = 0
         var framebufferTransitions: UInt64 = 0
         var changedObservations: UInt64 = 0
@@ -570,6 +573,8 @@ final class DirectEyeLeg {
             lastStages.cursorUs =
                 SystemMonotonicClock.nowMicroseconds - cursorStart
             guard let observation = screen.observe() else {
+                // Whatever lights up next is read at once.
+                pixelReads = PixelReadPacer()
                 if screen.primaryPlaneMoved {
                     print("""
                         direct: the output moved to another primary plane \
@@ -581,6 +586,16 @@ final class DirectEyeLeg {
                 if idle(snapshot) { continue } else { return }
             }
             if observation.identityChanged { framebufferTransitions += 1 }
+            guard pixelReads.readsPixels(
+                flipped: observation.identityChanged,
+                isSharpening: refiner?.isSharpening == true,
+                skippedBeats: skippedBeats,
+                lastChange: lastActivitySeconds,
+                lastInput: Double(snapshot?.lastInputActivityNS ?? 0) / 1e9,
+                now: SystemMonotonicClock.nowSeconds)
+            else {
+                if idle(snapshot) { continue } else { return }
+            }
 
             let grabStart = SystemMonotonicClock.nowMicroseconds
             do {
@@ -613,6 +628,8 @@ final class DirectEyeLeg {
                 lastError = "direct: scanout fingerprint: \(error)"
                 return
             }
+            pixelReads.noteRead()
+            pixelReadCount += 1
             lastStages.fingerprintUs =
                 SystemMonotonicClock.nowMicroseconds - fingerprintStart
             maxStages.formMax(lastStages)
@@ -689,6 +706,7 @@ final class DirectEyeLeg {
             keepalives=\(keepalivesSent), \
             refinements=\(refinementsSent) (\(refinementBytes) B), \
             observations=\(observations), \
+            pixel_reads=\(pixelReadCount), \
             skip_events=\(observationSkipEvents), \
             beats_skipped=\(skippedObservationBeats), \
             framebuffer_transitions=\(framebufferTransitions), \

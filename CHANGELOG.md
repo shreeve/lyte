@@ -38,9 +38,11 @@ Sparkle shows in the update window (docs/RELEASING.md).
   bitrate settles at what the link carries.
 
 - **A Linux host does less when nothing is happening.** While connected, it
-  woke about a thousand times a second to look for work, and compressed
-  silence nobody would hear. It sleeps until there is something to do. The
-  picture, sound, mouse, and keyboard respond as quickly as before.
+  woke about a thousand times a second to look for work, checked a still
+  screen for changes 60 times a second, and compressed silence nobody would
+  hear. It sleeps until there is something to do, and checks a still screen
+  10 times a second. The first move, click, or key, or any motion, brings
+  back 60 at once.
 
 - **Text sharpens when the screen stops moving.** On a slow link, a page
   stayed blurry long after you stopped scrolling or opened it. It sharpens

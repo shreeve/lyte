@@ -88,6 +88,7 @@ Decision record: [Conductor](decisions/20260803-050422-metronome-playout-design.
 |---|---|
 | Direct Eye | The host's capture path: read the KMS scanout with `CAP_SYS_ADMIN`, fingerprint it on the GPU, blit and encode with VAAPI; no portal, no compositor API |
 | pixel fingerprint | 16×16-tile GPU hash of the scanout; the only damage truth ([record](decisions/20260805-084033-direct-eye-pixel-observation.md)) |
+| pixel read | Fingerprinting the scanout on a beat: every beat while anything moves, every sixth on a still screen (`PixelReadPacer`) |
 | pens | Lyte's own Swift HEVC bitstream writers (parameter sets, slice headers) in `HostCore` |
 | seat | The DRM device and display the host captures; one Direct Eye per seat |
 | keepalive | Re-encoding the retained frame on a still screen (about 1 Hz) |

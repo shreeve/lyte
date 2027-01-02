@@ -58,7 +58,7 @@ Client never depends on Host and Host never depends on Client. Only
 
 | Target | Kind | Owns |
 |---|---|---|
-| `HostCore` | sans-IO | HEVC parameter-set and slice-header writers ("pens"), `Pacer`, kernel-pressure governor, `HostServiceLoop`, audio tripwire, `StillRefiner`, quiet-video pacer, screen sampling cadence, `QrCode` |
+| `HostCore` | sans-IO | HEVC parameter-set and slice-header writers ("pens"), `Pacer`, kernel-pressure governor, `HostServiceLoop`, audio tripwire, `StillRefiner`, `PixelReadPacer`, quiet-video pacer, screen sampling cadence, `QrCode` |
 | `HostSession` | sans-IO | Responder policy: `HandshakeAcceptor` (the process's handshake admission and its memory of answered message 1s) over `HandshakeGate` (rate limit, retry cookies), lifecycle lane, path validation |
 | `HostWire` | sans-IO | `Session` (Noise responder, sealing, ARQ lanes, beacons), `VideoChannel` (packetize, FEC, repair store), `RateEstimator`, `SocketOutbox`, `VideoAdmissionGate`, encoder VBV/HRD policy, pairing responder, `PairingWindow` (when the host may pair), `PairingControl` and `PairingTerminal` (what `lyte-host pair` is told and shows), client keystore |
 | `HostWireTestKit` | test kit | `HostSessionHarness` and `PeerBackedClient`: a shipping `Session` in virtual time for the gate tests and SystemTests |
@@ -115,9 +115,12 @@ CNetIO recvmmsg ─► Session.receive: unseal, ARQ, feedback ─► RateEstimat
                    input ─► uinput, clipboard ─► Mutter RD, files ─► HostIO
 ```
 
-Capture is change-driven by pixels: on each 60 Hz beat the eye
+Capture is change-driven by pixels: on a 60 Hz beat the eye
 fingerprints the scanout on the GPU, and unchanged pixels encode nothing, so
-the frame rate runs from 0 fps (blank) to 60 fps (video). The scanned-out
+the frame rate runs from 0 fps (blank) to 60 fps (video). While anything
+moves, every beat reads the pixels; on a still screen every sixth does, and
+a page flip, a change, or client input restores every beat at once
+(`PixelReadPacer`). The cursor is read on every beat. The scanned-out
 buffer's identity only decides when to re-import, because a compositor may
 redraw one buffer for minutes. A still screen is kept warm by re-encoding
 the retained frame about once a second (less often under an announced quiet
@@ -205,6 +208,7 @@ the current package graph.
 | Capture damage truth | `HostEye/EyePipeline.swift` (pixel fingerprint); record [pixel observation](decisions/20260805-084033-direct-eye-pixel-observation.md) |
 | Color | BT.709 limited range: `HostEye/EyeGL.swift` blit, VUI in `HostCore/HevcParameterSets.swift` |
 | Sharpening a still picture | `HostCore/StillRefiner.swift` |
+| Which beats read the pixels | `HostCore/PixelReadPacer.swift` |
 | Host session loop | `HostCore/HostServiceLoop.swift`, `lyte-host/HostApplication.swift` |
 | Host paths and identity | `HostIO/HostPaths.swift`; runbook in [OPERATIONS.md](OPERATIONS.md) |
 | Client initiator | `LyteClientSession` (native and browser) |
