@@ -147,4 +147,52 @@ final class AudioTripwireTests: XCTestCase {
         XCTAssertEqual(tripwire.counters.packetsGated, 94)
         XCTAssertEqual(tripwire.counters.preRollShipped, 6)
     }
+
+    /// Deep in a gated silence nothing can ship a packet, so none is
+    /// encoded. Sound always is, and so is the silence just after it, which
+    /// clears the encoder's memory of it.
+    func testOnlyPacketsAWakeCouldNeedAreEncodedWhileGated() {
+        var tripwire = AudioTripwire(config: AudioTripwireConfig(
+            soundRmsFloor: 0.01, tripPackets: 3, quietHoldPackets: 30,
+            preRollPackets: 3, checkInPackets: 8))
+        func offer(_ rms: Float, _ tag: UInt8) -> (Bool, AudioTripwireAction) {
+            let needed = tripwire.needsPacket(rms: rms)
+            return (needed, tripwire.ingest(
+                rms: rms, packet: needed ? [tag] : nil,
+                captureMicroseconds: UInt64(tag) * 5_000))
+        }
+        for i in 0..<30 {
+            XCTAssertTrue(offer(0, UInt8(i)).0, "\(i): the gate is still open")
+        }
+        XCTAssertTrue(tripwire.isGated)
+        // Check-ins keep their cadence although nothing is encoded.
+        let gated = (30..<46).map { offer(0, UInt8($0)) }
+        XCTAssertEqual(gated.filter(\.0).count, 0)
+        XCTAssertEqual(gated.filter { $0.1 == .stayQuiet(checkIn: true) }.count, 2)
+
+        // A blip, and the silence that follows it.
+        XCTAssertTrue(offer(0.5, 50).0)
+        let after = (51..<91).map { offer(0, UInt8($0)).0 }
+        XCTAssertEqual(
+            after, (0..<40).map { $0 < AudioTripwire.settlePackets })
+
+        // The wake ships exactly the onset, never the blip before it.
+        XCTAssertTrue(offer(0.5, 100).0)
+        XCTAssertTrue(offer(0.5, 101).0)
+        guard case (true, .wake(let preRoll)) = offer(0.5, 102) else {
+            return XCTFail("three sounds in a row must wake")
+        }
+        XCTAssertEqual(preRoll.map(\.bytes), [[100], [101], [102]])
+        XCTAssertTrue(offer(0, 103).0, "awake, silence is content")
+    }
+
+    /// A ring longer than the trip ships silence from before the onset, so
+    /// that silence has to be there.
+    func testLeadingContextIsEncodedWhenTheRingHoldsIt() {
+        var tripwire = makeTripwire()
+        for i in 0..<60 {
+            XCTAssertTrue(tripwire.needsPacket(rms: 0))
+            _ = offer(&tripwire, rms: 0, tag: UInt8(i))
+        }
+    }
 }
