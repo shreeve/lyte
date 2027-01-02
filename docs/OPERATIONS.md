@@ -196,7 +196,9 @@ redeploying the active binary is a no-op. The newest five versions
 `sudo systemctl restart lyte-host`; without it the running process keeps
 its open executable until the next restart. It also links
 `/usr/local/bin/lyte-host` to the active binary, unless something else has
-that name.
+that name. If the seat user has their own `~/.local/bin/lyte-host`, which a
+shell may find first, the deploy says so and prints the command that removes
+it. It never removes it.
 
 Verify a restart:
 
