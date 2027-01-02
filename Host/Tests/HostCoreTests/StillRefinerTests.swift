@@ -208,6 +208,42 @@ final class StillRefinerTests: XCTestCase {
             rest(&refiner, from: 40, seconds: 5) { _ in (200, 28) }.count, 1)
     }
 
+    /// Letter after letter, each repaired before the next: the last is as
+    /// sharp as the first.
+    func testTypingNeverWearsThePictureDown() {
+        var refiner = makeRefiner()
+        change(&refiner, at: 0)
+        rest(&refiner, from: 0, seconds: 10) { _ in (40, 27) }
+        for letter in 0..<20 {
+            let now = 20 + Double(letter)
+            change(&refiner, at: now, bytes: 90, qp: 49)
+            var qp = 49
+            rest(&refiner, from: now, seconds: 1) { _ in
+                qp -= 1
+                return (300, qp)
+            }
+            XCTAssertLessThanOrEqual(qp, 28, "letter \(letter)")
+        }
+    }
+
+    /// An encoder that fills every frame and never gets finer, under a
+    /// caret that blinks: the time limit is the picture's, not the blink's.
+    func testACaretDoesNotRestartThePicturesTimeLimit() {
+        var refiner = makeRefiner()
+        change(&refiner, at: 0)
+        rest(&refiner, from: 0, seconds: 0.5) { _ in (9_000, 30) }
+        var late = 0
+        for blink in 1..<60 {
+            let now = Double(blink) / 2
+            change(&refiner, at: now, bytes: 90, qp: 30)
+            let sent = rest(&refiner, from: now, seconds: 0.5) { _ in
+                (9_000, 30)
+            }
+            if now > 8 { late += sent.count }
+        }
+        XCTAssertEqual(late, 0)
+    }
+
     func testALargeChangeForgetsWhereThePictureSettled() {
         var refiner = makeRefiner()
         change(&refiner, at: 0)

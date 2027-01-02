@@ -12,7 +12,8 @@
 //     `Budget` sizes it to about 30 ms of the live rate: the longest a new
 //     change can wait behind one.
 //   • END: sharp; or the encoder stalls on the last budget; or
-//     `limitSeconds`. Then nothing more is sent until the picture changes.
+//     `limitSeconds` of work, which a blinking caret does not start over.
+//     Then nothing more is sent until the picture changes.
 //
 // Every rate-control move costs the encoder one coarse frame, so a budget
 // outlives its refinement. A small change, such as a typed letter, is coded
@@ -47,7 +48,7 @@ public struct StillRefiner: Sendable {
     /// leaves up to nine such frames between two full ones.
     static let stallFrames = 10
     static let emptyShare = 16
-    /// The longest one still picture is worked on.
+    /// The longest one picture is worked on, small changes to it included.
     public static let limitSeconds = 4.0
     /// The budget follows the live ceiling once it has moved this far.
     static let deadbandFraction = 0.10
@@ -61,13 +62,15 @@ public struct StillRefiner: Sendable {
     private var changeOutgrewBudget = false
     private var lastChange = 0.0
     private var startedAt: Double?
+    /// Work on this picture before the last small change to it.
+    private var workedSeconds = 0.0
     /// The picture could still be sharpened. While it is false nothing
     /// needs to ask.
     public private(set) var isSharpening = false
     /// The lowest QP since the last change, and where it is sharp enough.
     private var pictureQP = Int.max
     private var targetQP = StillRefiner.sharpQP
-    /// What the last finished refinement reached.
+    /// The finest QP this link gave the picture, once a refinement ended.
     private var settledQP: Int?
     private var step = 0
     private var emptyFrames = 0
@@ -82,6 +85,7 @@ public struct StillRefiner: Sendable {
     /// yet, and until one does the retained picture is stale.
     public mutating func noteChange(now: Double) {
         lastChange = now
+        if let startedAt { workedSeconds += now - startedAt }
         startedAt = nil
         isSharpening = false
     }
@@ -116,6 +120,7 @@ public struct StillRefiner: Sendable {
             settledQP = nil
             step = 0
         }
+        if settledQP != nil || !isSmall { workedSeconds = 0 }
         targetQP = max(Self.sharpQP, settledQP.map { $0 + 1 } ?? 0)
         pictureQP = averageQP
         emptyFrames = 0
@@ -132,7 +137,7 @@ public struct StillRefiner: Sendable {
               now - lastChange >= Self.settleSeconds else { return nil }
         let start = startedAt ?? now
         startedAt = start
-        guard now - start < Self.limitSeconds else {
+        guard workedSeconds + now - start < Self.limitSeconds else {
             finish()
             return nil
         }
@@ -163,7 +168,11 @@ public struct StillRefiner: Sendable {
         } else {
             emptyFrames += 1
         }
-        if averageQP <= targetQP { return finish() }
+        if averageQP <= targetQP {
+            // As sharp as the page is enough, and leaves that mark alone.
+            pictureQP = min(pictureQP, settledQP ?? .max)
+            return finish()
+        }
         guard emptyFrames >= Self.stallFrames else { return }
         emptyFrames = 0
         guard step + 1 < Self.bufferCeilings.count else { return finish() }
