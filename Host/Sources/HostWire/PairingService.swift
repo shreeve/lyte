@@ -10,8 +10,8 @@
 // and teaches nothing about the PIN — but still arms the throttle.
 //
 // When the budget is spent the PIN BURNS: the service goes silent on
-// further pairing traffic (no oracle) and is never resurrected; the
-// operator restarts pairing mode for a fresh PIN. It burns the moment no
+// further pairing traffic (no oracle) and is never resurrected; a fresh
+// PIN is a fresh service (PairingWindow). It burns the moment no
 // run that could still succeed remains: the last guess's run fails, or is
 // abandoned (a newer share A, a re-handshake, or the session's end). With 6-digit PINs and
 // 3 guesses an online attacker's odds are 3 in 10⁶ per displayed PIN, and
@@ -102,6 +102,10 @@ public final class PairingResponderService {
 
     public var isPaired: Bool { pairedClientStaticPublicKey != nil }
     public var isBurned: Bool { burned }
+    /// A share B is out and its confirm could still pair.
+    public var isRunInFlight: Bool { responder != nil }
+    /// Share Bs this PIN may still answer.
+    public var attemptsRemaining: Int { config.maxAttempts - attemptsUsed }
 
     /// - Parameters:
     ///   - pin: the displayed PIN's ASCII digits (both ends must feed
