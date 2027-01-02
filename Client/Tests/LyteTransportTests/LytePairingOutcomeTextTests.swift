@@ -44,16 +44,16 @@ final class LytePairingOutcomeTextTests: XCTestCase {
     /// has run out; the sheet says what to check and how to start over.
     func testAnUnansweredPairingNamesWhatToCheck() {
         let silent = HandshakeExhausted(
-            host: "10.0.0.249", port: 41_151, counters: .init())
+            host: "10.0.0.5", port: 41_151, counters: .init())
         XCTAssertEqual(silent.pairingMessage,
-            "No answer from 10.0.0.249:41151. Check that the host is on and "
+            "No answer from 10.0.0.5:41151. Check that the host is on and "
                 + "that no other computer is connected to it, then run "
                 + "lyte-host pair there for a new link.")
         let rejected = HandshakeExhausted(
-            host: "10.0.0.249", port: 41_151, counters: .init(),
+            host: "10.0.0.5", port: 41_151, counters: .init(),
             lastRejection: "authenticationFailed")
         XCTAssertEqual(rejected.pairingMessage,
-            "Something answered at 10.0.0.249:41151, but it isn't the host "
+            "Something answered at 10.0.0.5:41151, but it isn't the host "
                 + "this link or key belongs to. Run lyte-host pair on the host "
                 + "for a new link.")
     }
