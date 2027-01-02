@@ -87,6 +87,7 @@ Decision record: [Conductor](decisions/20260803-050422-metronome-playout-design.
 | pens | Lyte's own Swift HEVC bitstream writers (parameter sets, slice headers) in `HostCore` |
 | seat | The DRM device and display the host captures; one Direct Eye per seat |
 | keepalive | Re-encoding the retained frame on a still screen (about 1 Hz) |
+| refinement | Re-encoding the retained frame, sharper, just after motion stops (`StillRefiner`) |
 | admission | Pre-encode skip of a changed frame while queued video holds its latency budget |
 | HRD / VBV buffer | Encoder rate-control buffer; bounded so a ceiling frame fits one FEC group |
 | service loop | One `lyte-host` process serving sessions in turn (`HostServiceLoop`) |

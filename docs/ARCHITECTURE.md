@@ -58,7 +58,7 @@ Client never depends on Host and Host never depends on Client. Only
 
 | Target | Kind | Owns |
 |---|---|---|
-| `HostCore` | sans-IO | HEVC parameter-set and slice-header writers ("pens"), `Pacer`, kernel-pressure governor, `HostServiceLoop`, audio tripwire, quiet-video pacer, screen sampling cadence |
+| `HostCore` | sans-IO | HEVC parameter-set and slice-header writers ("pens"), `Pacer`, kernel-pressure governor, `HostServiceLoop`, audio tripwire, `StillRefiner`, quiet-video pacer, screen sampling cadence |
 | `HostSession` | sans-IO | Responder policy: `HandshakeAcceptor` (the process's handshake admission and its memory of answered message 1s) over `HandshakeGate` (rate limit, retry cookies), lifecycle lane, path validation |
 | `HostWire` | sans-IO | `Session` (Noise responder, sealing, ARQ lanes, beacons), `VideoChannel` (packetize, FEC, repair store), `RateEstimator`, `SocketOutbox`, `VideoAdmissionGate`, encoder VBV/HRD policy, pairing responder, client keystore |
 | `HostWireTestKit` | test kit | `HostSessionHarness` and `PeerBackedClient`: a shipping `Session` in virtual time for the gate tests and SystemTests |
@@ -199,6 +199,7 @@ the current package graph.
 | Send priority and pacing | `HostCore/Pacer.swift` (`PacerClass`) |
 | Capture damage truth | `HostEye/EyePipeline.swift` (pixel fingerprint); record [pixel observation](decisions/20260805-084033-direct-eye-pixel-observation.md) |
 | Color | BT.709 limited range: `HostEye/EyeGL.swift` blit, VUI in `HostCore/HevcParameterSets.swift` |
+| Sharpening a still picture | `HostCore/StillRefiner.swift` |
 | Host session loop | `HostCore/HostServiceLoop.swift`, `lyte-host/HostApplication.swift` |
 | Host paths and identity | `HostIO/HostPaths.swift`; runbook in [OPERATIONS.md](OPERATIONS.md) |
 | Client initiator | `LyteClientSession` (native and browser) |

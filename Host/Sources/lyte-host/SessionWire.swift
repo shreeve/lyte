@@ -345,6 +345,8 @@ final class SessionWire {
         var lastInputActivityNS: UInt64
         /// A rate-control move the encoder must apply before its next frame.
         var directive: EncoderRateDirective?
+        /// The largest frame the live rate carries in one frame budget.
+        var frameByteCeiling: Int
         /// A forced IDR is owed on the next encode.
         var idrOwed: Bool
     }
@@ -367,6 +369,8 @@ final class SessionWire {
             videoQuietPostureAgreed: posture.videoQuiet,
             lastInputActivityNS: inputNS,
             directive: takeEncoderRateDirectiveLocked(),
+            frameByteCeiling: session?.frameByteCeiling(
+                fps: DirectEyeLeg.fps) ?? 0,
             idrOwed: session?.takeFreshKeyframeDemand().isEmpty == false)
     }
 

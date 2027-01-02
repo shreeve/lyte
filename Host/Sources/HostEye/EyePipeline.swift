@@ -33,6 +33,10 @@ public final class EyePipeline {
     public private(set) var lastBlitMicroseconds: UInt64 = 0
     public private(set) var lastEncodeMicroseconds: UInt64 = 0
 
+    /// The last access unit's average QP (see EyeVaapiEncoder), readable
+    /// inside an encode's `body`.
+    public var lastAverageQP: Int? { encoder.lastAverageQP }
+
     private let gl: EyeGL
     private var encoder: EyeVaapiEncoder
     private let renderNode: String

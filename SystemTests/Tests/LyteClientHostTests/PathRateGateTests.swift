@@ -156,12 +156,41 @@ final class PathRateGateTests: XCTestCase {
             senderTurn: 500),
     ]
 
+    /// Film that stops for 5 s again and again, and then stays stopped,
+    /// with the still picture sharpened or not.
+    private static func stops(
+        _ name: String, _ config: SimNetConfig, demand: Int = 35_000_000,
+        airTurn: UInt64 = 0, sharpened: Bool
+    ) -> SimulatedPath {
+        SimulatedPath(
+            "\(name), stops\(sharpened ? " and sharpens" : "")",
+            [(0, link()), (2, config)], seconds: 44, demand: demand,
+            goal: 1_000_000, airTurn: airTurn,
+            stills: [12..<17, 20..<25, 28..<33, 36..<44],
+            sharpensStills: sharpened)
+    }
+    static func stopsOnSlowLinks(sharpened: Bool) -> [SimulatedPath] {
+        [UInt64(4), 8, 20].map { (mbps: UInt64) in
+            stops("\(mbps) Mbps", link(mbps: mbps), sharpened: sharpened)
+        } + [
+            stops("air 8 ms, 12 Mbps", link(mbps: 12, queueMilliseconds: 400),
+                  airTurn: 8_000, sharpened: sharpened),
+        ]
+    }
+    static func stopsUnderJitter(sharpened: Bool) -> SimulatedPath {
+        stops("8 Mbps, 20 ± 10 ms, 1% loss",
+              link(jitter: 20_000, loss: 0.01, mbps: 8), sharpened: sharpened)
+    }
+
     static let table = [
         cleanLan, loss1, loss3, loss5, jitter, jitterAndLoss,
         jitterAndMoreLoss, jitterFilm, squeeze, squeezeUnderLoss,
         squeezeUnderJitter, delayStep, policed, standingQueue, heavyLoss,
         heavyLossUnderJitter, slowJittery, wifiDwells, quietSqueeze,
     ] + fastAir + slowAir + airSqueeze + batched
+        + [false, true].flatMap {
+            stopsOnSlowLinks(sharpened: $0) + [stopsUnderJitter(sharpened: $0)]
+        }
 
     // MARK: - Loss, jitter and reordering are not congestion
 
@@ -396,6 +425,71 @@ final class PathRateGateTests: XCTestCase {
                     outcome.secondsToHold ?? .infinity, 12, outcome.row)
             }
         }
+    }
+
+    /// Sharpening a still picture sends real trains, and they neither raise
+    /// the rate past what film proved nor cut it: with and without them it
+    /// goes the same way, and nothing queues on the path behind them. Every
+    /// still is worked on, and left alone in the end.
+    func testSharpeningAStillPictureDoesNotDisturbTheRate() throws {
+        for seed: UInt64 in [1, 3] {
+            for (plain, sharpened) in zip(
+                Self.stopsOnSlowLinks(sharpened: false),
+                Self.stopsOnSlowLinks(sharpened: true)) {
+                let before = try PathSimulation.run(plain, seed: seed)
+                let after = try PathSimulation.run(sharpened, seed: seed)
+                XCTAssertEqual(before.refinements, 0)
+                XCTAssertLessThanOrEqual(
+                    after.estimator.downshifts, before.estimator.downshifts,
+                    after.row)
+                XCTAssertEqual(after.keyframes, before.keyframes, after.row)
+                for (still, last) in zip(
+                    sharpened.stills, after.lastRefinements) {
+                    let (from, to) = (still.lowerBound, still.upperBound)
+                    XCTAssertGreaterThan(last, from, after.row)
+                    XCTAssertLessThan(last, from + 4.2, after.row)
+                    XCTAssertLessThanOrEqual(
+                        after.rates(from: from, to: to).max() ?? .max,
+                        (before.rates(from: from, to: to).max() ?? 0)
+                            * 102 / 100, after.row)
+                    // What film left in the queue drains first.
+                    XCTAssertLessThanOrEqual(
+                        after.queueP95(from: from + 0.5, to: to), 10,
+                        after.row)
+                }
+                XCTAssertEqual(
+                    Double(after.settledRate()), Double(before.settledRate()),
+                    accuracy: Double(before.settledRate()) * 0.02, after.row)
+            }
+        }
+    }
+
+    /// Where jitter and loss hide what trains measure, the rate hunts, and
+    /// any one run may peak far above the link, under film as well. Over many
+    /// runs, sharpening stills peaks no higher than film that never stops and
+    /// keeps the rate near what the link carries.
+    func testSharpeningUnderJitterPeaksNoHigherThanFilm() throws {
+        let seeds: ClosedRange<UInt64> = 1...6
+        var film = Self.stopsUnderJitter(sharpened: false)
+        film.stills = []
+        var filmPeaks = 0, peaks = 0, means = 0
+        for seed in seeds {
+            let steady = try PathSimulation.run(film, seed: seed)
+            filmPeaks += Int(steady.rates(from: 12, to: 44).max() ?? 0)
+            let outcome = try PathSimulation.run(
+                Self.stopsUnderJitter(sharpened: true), seed: seed)
+            let rates = outcome.rates(from: 12, to: 44).map { Int($0) }
+            peaks += rates.max() ?? .max
+            means += rates.reduce(0, +) / max(1, rates.count)
+            XCTAssertLessThanOrEqual(outcome.keyframes, 2, outcome.row)
+            for (still, last) in zip(
+                outcome.path.stills, outcome.lastRefinements) {
+                XCTAssertGreaterThan(last, still.lowerBound, outcome.row)
+                XCTAssertLessThan(last, still.lowerBound + 4.2, outcome.row)
+            }
+        }
+        XCTAssertLessThanOrEqual(peaks, filmPeaks)
+        XCTAssertGreaterThanOrEqual(means / seeds.count, 7_500_000)
     }
 
     /// Prints the whole table; `LYTE_PATH_TABLE=1` asks for it.

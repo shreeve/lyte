@@ -1867,8 +1867,8 @@ public final class Session {
                 }
             case .sendFinalFrameReliably:
                 // The lane asks for this only after `.ratchetConverged`,
-                // which the host never feeds: the direct eye has no
-                // convergence ratchet, so the session stays ACTIVE.
+                // which the host never feeds: a still picture is sharpened
+                // with ordinary video frames and the session stays ACTIVE.
                 break
             case .armNextDamageAsIdr(let pacing), .forceIdr(let pacing):
                 switch pacing {

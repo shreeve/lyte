@@ -1,3 +1,4 @@
+import HostCore
 import HostWire
 import LyteCore
 import LyteClientTestKit
@@ -33,6 +34,10 @@ struct SimulatedPath {
     /// How long the host's sender rests after each send, in µs: all the
     /// pacer allowed meanwhile leaves in one `sendmmsg`.
     var senderTurnMicros: UInt64
+    /// When (seconds) the screen stands still: one keepalive a second, and
+    /// what `StillRefiner` asks for if `sharpensStills`.
+    var stills: [Range<Double>]
+    var sharpensStills: Bool
     /// The rate a good session holds here, and the instant (seconds) from
     /// which `PathOutcome.secondsToHold` counts.
     var goalBitsPerSecond: Int
@@ -43,7 +48,8 @@ struct SimulatedPath {
         seconds: Double = 32, demand: Int = 12_000_000,
         goal: Int = 10_000_000, judgedFrom: Double? = nil,
         scenes: [(Double, Int)] = [], radioHoles: [Range<UInt64>] = [],
-        airTurn: UInt64 = 0, senderTurn: UInt64 = 0
+        airTurn: UInt64 = 0, senderTurn: UInt64 = 0,
+        stills: [Range<Double>] = [], sharpensStills: Bool = true
     ) {
         self.name = name
         self.phases = phases.map { Phase(start: $0.0, config: $0.1) }
@@ -55,6 +61,8 @@ struct SimulatedPath {
         self.radioHoles = radioHoles
         airTurnMicros = airTurn
         senderTurnMicros = senderTurn
+        self.stills = stills
+        self.sharpensStills = sharpensStills
     }
 
     func demand(at seconds: Double) -> Int {
@@ -80,6 +88,10 @@ struct PathOutcome {
     /// Every keyframe after the opening one, by what demanded it.
     var keyframes = 0
     var fallPurges = 0
+    /// Frames `StillRefiner` asked for, and when the last one of each still
+    /// was sent, in seconds.
+    var refinements = 0
+    var lastRefinements: [Double] = []
     /// Datagrams that arrived too late for the client's replay window.
     var refusedAsStale = 0
     var estimator = RateEstimatorStats()
@@ -249,6 +261,36 @@ enum PathSimulation {
                 session.worstCaseProtectableFrameByteCeiling * 8))
         let opening = try ClientTestPaths.videoCorpusFrames(1)[0]
 
+        var refiner = StillRefiner(
+            fps: fps,
+            protectableFrameBytes: session.worstCaseProtectableFrameByteCeiling)
+        var refinedBytes = 0
+        var lastPictureAt: UInt64 = 0
+        /// One refinement, harder on the path than the real encoder's: every
+        /// one fills its buffer. The picture is sharp after 400 kB of them.
+        func refineStill() throws {
+            guard path.sharpensStills, let budget = refiner.refinement(
+                frameByteCeiling: session.frameByteCeiling(fps: fps),
+                backlogNS: UInt64(session.queuedVideoBytes),
+                now: Double(t) / 1e6)
+            else { return }
+            let bytes = budget.hrdBufferBits / 8
+            _ = try session.ingestVideoFrame(
+                [0, 0, 0, 1, 0x02, 0x01]
+                    + [UInt8](repeating: 0xAA, count: bytes - 6),
+                captureTimestampMicroseconds: lastPictureAt,
+                isKeyframe: false, now: t * 1_000)
+            outcome.framesOffered += 1
+            refinedBytes += bytes
+            lastPictureAt = t
+            refiner.noteRefined(
+                bytes: bytes, averageQP: max(20, 45 - refinedBytes / 16_000))
+            outcome.refinements += 1
+            outcome.lastRefinements[outcome.lastRefinements.count - 1] =
+                Double(t) / 1e6
+        }
+        var wasStill = false
+
         var keyframeOwed = true
         var samplesSeen = 0
         var nextFrameAt: UInt64 = 2_000
@@ -322,13 +364,29 @@ enum PathSimulation {
                     now: t * 1_000)
                 let queuedNS = UInt64(session.queuedVideoBytes) * 8_000_000_000
                     / UInt64(session.pacerRateBitsPerSecond)
+                let isStill = path.stills.contains {
+                    $0.contains(Double(t) / 1e6)
+                }
+                if isStill, !wasStill {
+                    refinedBytes = 0
+                    outcome.lastRefinements.append(0)
+                }
+                wasStill = isStill
+                if isStill, !session.takeFreshKeyframeDemand().isEmpty {
+                    keyframeOwed = true
+                }
                 // The host encodes nothing while its own queue is over
                 // budget.
-                if queuedNS <= session.videoQueueBudgetNS {
+                if isStill, !keyframeOwed, t - lastPictureAt < 1_000_000 {
+                    try refineStill()
+                } else if queuedNS <= session.videoQueueBudgetNS {
                     if !session.takeFreshKeyframeDemand().isEmpty {
                         keyframeOwed = true
                     }
-                    let picture = encode(keyframe: keyframeOwed)
+                    let picture = isStill && !keyframeOwed
+                        ? [0, 0, 0, 1, 0x02, 0x01]
+                            + [UInt8](repeating: 0xAA, count: 64)
+                        : encode(keyframe: keyframeOwed)
                     if try session.ingestVideoFrame(
                         picture, captureTimestampMicroseconds: t,
                         isKeyframe: keyframeOwed, now: t * 1_000) > 0
@@ -336,6 +394,15 @@ enum PathSimulation {
                         if keyframeOwed, outcome.framesOffered > 0 {
                             outcome.keyframes += 1
                         }
+                        if !isStill || keyframeOwed {
+                            refiner.noteEncoded(
+                                bytes: picture.count, averageQP: 45,
+                                isKeyframe: keyframeOwed,
+                                frameByteCeiling:
+                                    session.frameByteCeiling(fps: fps),
+                                now: Double(t) / 1e6)
+                        }
+                        lastPictureAt = t
                         keyframeOwed = false
                         outcome.framesOffered += 1
                         outcome.encodedBytesPerSecond[Int(t / 1_000_000)]

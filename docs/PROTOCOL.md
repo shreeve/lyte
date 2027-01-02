@@ -302,8 +302,9 @@ Pinned by `arq-v1.json`.
 
 - Wire modes are ACTIVE and IDLE (0x09). FROZEN and RECOVERY are local
   path-loss overlays and never appear on the wire. IDLE is dormant in v1:
-  it follows a converged ratchet frame the host never produces, so the host
-  stays ACTIVE and never sends mode IDLE.
+  it follows a final frame sent reliably (0x15), which the host never sends.
+  The host sharpens a still picture with ordinary video frames, stays
+  ACTIVE, and never sends mode IDLE.
 - Teardown (0x0A) carries `takenOver` (0x01) or `shuttingDown` (0x02). The
   macOS client roams (re-dials) on `shuttingDown` and ends the window on
   `takenOver`.
@@ -351,8 +352,10 @@ Pinned by `beacon-v1.json`.
   changing chroma means reconnecting), BT.709 limited range. One frame per
   FEC group; lost shards beyond parity draw a NACK or an IdrRequest, and
   the host may answer with a RepairRefusal (0x23) instead of a late repair.
-  A still screen sends a keepalive re-encode about once a second, and less
-  often under an announced quiet posture (0x26).
+  When motion stops, the host may re-encode the same picture for up to
+  about 4 s until it is sharp; these are ordinary P frames with their own
+  ids. After that a still screen sends a keepalive re-encode about once a
+  second, and less often under an announced quiet posture (0x26).
 - **Audio:** Opus, 5 ms packets, hard CBR, RS 4+2 groups on chan 1. The
   host may gate transmission during announced silence (0x25) and replays a
   pre-roll ring on wake.

@@ -58,6 +58,9 @@ public final class EyeVaapiEncoder {
     private var poc: UInt32 = 0
     private var previousRecon = VASurfaceID(VA_INVALID_ID)
     private var previousPoc: UInt32 = 0
+    /// The last access unit's average QP as the driver reports it in the
+    /// coded buffer's status, or nil when the driver leaves it zero.
+    public private(set) var lastAverageQP: Int?
     /// Joins a multi-segment coded buffer; capacity is kept across frames.
     private var assembly: [UInt8] = []
 
@@ -409,6 +412,10 @@ public final class EyeVaapiEncoder {
         previousPoc = poc
         poc &+= 1
         frameIndex += 1
+        let averageQP = (mapped?.assumingMemoryBound(
+            to: VACodedBufferSegment.self).pointee.status ?? 0)
+            & UInt32(VA_CODED_BUF_STATUS_PICTURE_AVE_QP_MASK)
+        lastAverageQP = averageQP > 0 ? Int(averageQP) : nil
         var segments: [UnsafeRawBufferPointer] = []
         var segment = mapped?.assumingMemoryBound(
             to: VACodedBufferSegment.self)
