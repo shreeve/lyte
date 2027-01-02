@@ -5,7 +5,7 @@ then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 ## Release and checks
 
-- Latest published Mac app is **0.7.2** ([changes](CHANGELOG.md)). The owner
+- Latest published Mac app is **0.7.3** ([changes](CHANGELOG.md)). The owner
   publishes releases with the script Lyte shares with the owner's other Mac
   apps ([release guide](docs/RELEASING.md)). A push to `main` that changes
   `website/dist` deploys the [website](website/README.md).

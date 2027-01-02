@@ -4,7 +4,7 @@ User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
 Sparkle shows in the update window (docs/RELEASING.md).
 
-## Unreleased
+## 0.7.3 — 2027-01-02
 
 - **Pairing takes one command and one click.** On the Linux host, run
   `lyte-host pair`, even over SSH. It shows a link, a QR code, and a PIN.
