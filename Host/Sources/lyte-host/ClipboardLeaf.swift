@@ -278,6 +278,26 @@ final class MutterClipboardLeaf: HostClipboardLeaf {
         pumpWrites()
     }
 
+    /// What ends the janitor's wait for this leaf: a signal on the bus. A
+    /// transfer's pipe is pumped every 10 ms, and a message that a blocking
+    /// call already read off the socket, which the descriptor will not
+    /// announce again, is not left longer than that either.
+    var wait: ShellWait {
+        var wait = ShellWait()
+        var fd: Int32 = -1
+        guard !rdSession.isEmpty,
+              dbus_connection_get_is_connected(bus.conn) != 0,
+              dbus_connection_get_unix_fd(bus.conn, &fd) != 0
+        else { return wait }
+        wait.descriptors = [fd]
+        if pendingRead != nil || !pendingWrites.isEmpty
+            || dbus_connection_get_dispatch_status(bus.conn)
+                != DBUS_DISPATCH_COMPLETE {
+            wait.timeoutNS = 10_000_000
+        }
+        return wait
+    }
+
     func stop() {
         guard !rdSession.isEmpty else { return }
         if let read = pendingRead {

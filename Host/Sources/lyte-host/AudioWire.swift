@@ -262,30 +262,33 @@ final class AudioWire: @unchecked Sendable {
         }
         let rms = (sumSquares / Float(sampleCount)).squareRoot()
 
-        let n: Int
-        do {
-            n = try encoder.encode(pcm, into: &packet)
-        } catch {
-            encodeFailures += 1
-            if encodeFailures == 1 {
-                print("audio: opus encode failed: \(error)")
-            }
-            return
-        }
-        packetsEncoded += 1
-        let encoded = Array(packet.prefix(n))
-
         // Capture never stops: the gate is transmission-side, and only
         // under the key-15 agreement (read under the config lock).
-        guard wire.audioQuietPostureAgreed() else {
-            wire.sendAudioPacket(encoded, captureMicros: timestamp)
-            return
+        let mayGate = wire.audioQuietPostureAgreed()
+        var encoded: [UInt8]?
+        if !mayGate || tripwire.needsPacket(rms: rms) {
+            do {
+                let n = try encoder.encode(pcm, into: &packet)
+                encoded = Array(packet.prefix(n))
+            } catch {
+                encodeFailures += 1
+                if encodeFailures == 1 {
+                    print("audio: opus encode failed: \(error)")
+                }
+                return
+            }
+            packetsEncoded += 1
         }
+        func send() {
+            guard let encoded else { return }
+            wire.sendAudioPacket(encoded, captureMicros: timestamp)
+        }
+        guard mayGate else { return send() }
         switch tripwire.ingest(
             rms: rms, packet: encoded, captureMicroseconds: timestamp
         ) {
         case .transmit:
-            wire.sendAudioPacket(encoded, captureMicros: timestamp)
+            send()
         case .beginQuiet:
             wire.sendAudioTrackState(.quiet)
         case .stayQuiet(let checkIn):

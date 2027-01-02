@@ -6,7 +6,8 @@
 // Tripwire up, leak down: waking takes ~100 ms of sound and loses
 // nothing (the pre-roll ring holds the onset); gating takes ~5 s of
 // unbroken silence, so pauses never flap the gate. While gated a
-// check-in fires every ~5 s; detection stays continuous.
+// check-in fires every ~5 s; detection stays continuous, and only the
+// packets a wake could ship, or the encoder needs, are encoded.
 
 import LyteCore
 
@@ -71,7 +72,7 @@ public enum AudioTripwireAction: Equatable, Sendable {
 }
 
 public struct AudioTripwireCounters: Equatable, Sendable {
-    /// Packets the gate held back (they entered the ring instead).
+    /// Packets the gate held back.
     public var packetsGated = 0
     /// Times the gate closed.
     public var quietEntries = 0
@@ -84,19 +85,26 @@ public struct AudioTripwireCounters: Equatable, Sendable {
 }
 
 public struct AudioTripwire: Sendable {
+    /// Silent packets still encoded after a sound while gated, so that none
+    /// of it is left in the encoder's memory (about five packets) when the
+    /// next sound arrives.
+    public static let settlePackets = 20
+
     public let config: AudioTripwireConfig
     public private(set) var counters = AudioTripwireCounters()
 
     private enum State: Equatable {
         /// Counting consecutive silence toward the gate.
-        case transmitting(silentRun: Int)
+        case transmitting
         /// Counting consecutive sound toward the trip; the ring holds
         /// the last preRollPackets.
         case gated(soundRun: Int, sinceCheckIn: Int)
     }
 
-    private var state: State = .transmitting(silentRun: 0)
+    private var state: State = .transmitting
     private var ring: BoundedRing<AudioTripwirePacket>
+    /// Silent packets since the last sound.
+    private var silentRun = 0
 
     public init(config: AudioTripwireConfig = AudioTripwireConfig()) {
         self.config = config
@@ -109,33 +117,39 @@ public struct AudioTripwire: Sendable {
         return false
     }
 
-    /// Offers one encoded packet with the RMS of the PCM it came
-    /// from; returns what to do with it.
+    /// Whether PCM of this level has to be encoded before it is offered.
+    /// Gated silence does not: a ring no longer than the trip holds nothing
+    /// but the sounds that fired it.
+    public func needsPacket(rms: Float) -> Bool {
+        !isGated || rms >= config.soundRmsFloor
+            || config.preRollPackets > config.tripPackets
+            || silentRun < Self.settlePackets
+    }
+
+    /// Offers one encoded packet (nil when `needsPacket` said no) with the
+    /// RMS of the PCM it came from; returns what to do with it.
     public mutating func ingest(
-        rms: Float, packet: [UInt8], captureMicroseconds: UInt64
+        rms: Float, packet: [UInt8]?, captureMicroseconds: UInt64
     ) -> AudioTripwireAction {
         let sound = rms >= config.soundRmsFloor
+        silentRun = sound ? 0 : silentRun + 1
         switch state {
-        case .transmitting(let silentRun):
-            let run = sound ? 0 : silentRun + 1
-            if run >= config.quietHoldPackets {
+        case .transmitting:
+            if silentRun >= config.quietHoldPackets {
                 state = .gated(soundRun: 0, sinceCheckIn: 0)
                 counters.quietEntries += 1
-                push(AudioTripwirePacket(
-                    bytes: packet, captureMicroseconds: captureMicroseconds))
+                hold(packet, captureMicroseconds)
                 return .beginQuiet(checkIn: true)
             }
-            state = .transmitting(silentRun: run)
             return .transmit
 
         case .gated(let soundRun, let sinceCheckIn):
             let run = sound ? soundRun + 1 : 0
-            push(AudioTripwirePacket(
-                bytes: packet, captureMicroseconds: captureMicroseconds))
+            hold(packet, captureMicroseconds)
             if run >= config.tripPackets {
                 let preRoll = Array(ring)
                 ring.removeAll()
-                state = .transmitting(silentRun: 0)
+                state = .transmitting
                 counters.wakes += 1
                 counters.preRollShipped += preRoll.count
                 return .wake(preRoll: preRoll)
@@ -150,8 +164,12 @@ public struct AudioTripwire: Sendable {
         }
     }
 
-    private mutating func push(_ packet: AudioTripwirePacket) {
+    private mutating func hold(
+        _ packet: [UInt8]?, _ captureMicroseconds: UInt64
+    ) {
         counters.packetsGated += 1
-        ring.append(packet)
+        guard let packet else { return }
+        ring.append(AudioTripwirePacket(
+            bytes: packet, captureMicroseconds: captureMicroseconds))
     }
 }

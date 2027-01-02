@@ -57,7 +57,7 @@ var targets: [Target] = [
     ),
     .testTarget(
         name: "HostAudioTests",
-        dependencies: ["HostAudio"]
+        dependencies: ["HostAudio", "HostCore"]
     ),
     // Sans-IO session execution: encoded frames → packetizer + FEC →
     // sealed, paced datagrams, plus the sniff header formatter.

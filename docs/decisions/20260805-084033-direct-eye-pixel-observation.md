@@ -2,7 +2,8 @@
 
 > **Status:** Binding decision — the GPU pixel fingerprint, not framebuffer identity, owns damage truth.
 
-**Status:** settled and commissioned 2026-08-05. This record corrects the
+**Status:** settled and commissioned 2026-08-05; rulings 1 and 2 amended
+2027-01-02 with the owner's approval, to read a still screen less often. This record corrects the
 damage-detection premise in the frozen direct-eye plan; it does not change the
 Lyte-UDP wire protocol or the Conductor's client-side presentation law.
 
@@ -19,11 +20,17 @@ not evidence that the pixels are unchanged.
 
 ## Ruling
 
-1. The host observes the primary scanout on a phase-stable 60 Hz beat. A late
-   loop skips whole beats and preserves phase; it never catches up in a burst.
+1. The host looks at the primary plane on a phase-stable 60 Hz beat, and reads
+   its pixels on every beat while anything moves. Once nothing has changed for
+   0.25 s and no client input has come for 1 s, it reads them on every sixth
+   beat. A page flip, a change, client input, or a picture being sharpened
+   restores every beat, starting with the beat that sees it. An equal
+   framebuffer never delays or replaces a read beyond that. A late loop skips
+   whole beats and preserves phase; it never catches up in a burst.
 2. The GPU reads every output-significant source pixel into two independent
    32-bit hashes per 16×16 tile. At 2048×1280 the CPU reads back 80 KiB per
-   beat (about 4.7 MiB/s), never the 10 MiB raw frame.
+   read (about 4.7 MiB/s in motion and 0.8 MiB/s on a still screen), never the
+   10 MiB raw frame.
 3. Equal fingerprints mean no blit, no encode, and no video frame. Changed
    fingerprints enter the existing EGL blit, native VAAPI encoder, Lyte-UDP
    packetizer, FEC, and pacing path exactly once.

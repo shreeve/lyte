@@ -4,6 +4,15 @@ User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
 Sparkle shows in the update window (docs/RELEASING.md).
 
+## Unreleased
+
+- **A Linux host does less when nothing is happening.** While connected, it
+  woke about a thousand times a second to look for work, checked a still
+  screen for changes 60 times a second, and compressed silence nobody would
+  hear. It sleeps until there is something to do, and checks a still screen
+  10 times a second. The first move, click, or key, or any motion, brings
+  back 60 at once.
+
 ## 0.7.3 — 2027-01-02
 
 - **Pairing takes one command and one click.** On the Linux host, run

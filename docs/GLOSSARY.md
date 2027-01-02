@@ -88,6 +88,7 @@ Decision record: [Conductor](decisions/20260803-050422-metronome-playout-design.
 |---|---|
 | Direct Eye | The host's capture path: read the KMS scanout with `CAP_SYS_ADMIN`, fingerprint it on the GPU, blit and encode with VAAPI; no portal, no compositor API |
 | pixel fingerprint | 16×16-tile GPU hash of the scanout; the only damage truth ([record](decisions/20260805-084033-direct-eye-pixel-observation.md)) |
+| pixel read | Fingerprinting the scanout on a beat: every beat while anything moves, every sixth on a still screen (`PixelReadPacer`) |
 | pens | Lyte's own Swift HEVC bitstream writers (parameter sets, slice headers) in `HostCore` |
 | seat | The DRM device and display the host captures; one Direct Eye per seat |
 | keepalive | Re-encoding the retained frame on a still screen (about 1 Hz) |
@@ -103,7 +104,7 @@ Decision record: [postures](decisions/20260802-013946-postures-design.md).
 | Term | Meaning |
 |---|---|
 | posture | An announced mode the peer can rely on, never inferred from silence |
-| quiet / active (audio) | Tripwire: capture never stops; transmission gates during silence and resumes instantly on sound (0x25) |
+| quiet / active (audio) | Tripwire: capture never stops; encoding and transmission gate during silence and resume instantly on sound (0x25) |
 | quiet / active (video) | The keepalive backs off toward 30 s after ~30 s without damage; damage or input wakes it (0x26) |
 | pre-roll | The ~100 ms audio ring (the trip run) shipped first on wake so the onset is intact |
 | rewind | A deeper host-side replay ring (filed, not built) |

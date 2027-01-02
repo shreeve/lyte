@@ -25,6 +25,7 @@
 #   /usr/local/lib/lyte/lyte-host -> versions/<id>/lyte-host
 #   /usr/local/bin/lyte-host -> /usr/local/lib/lyte/lyte-host, for
 #       `lyte-host pair`, unless something else has that name
+# A lyte-host in the seat user's own ~/.local/bin is named, never removed.
 #
 # LYTE_INSTALL_ROOT and LYTE_SYSTEMCTL are test seams (lib/host-common.sh):
 # the layout lands under the prefix and nothing escalates.
@@ -76,6 +77,7 @@ versions="$lib_dir/versions"
 previous_file="$lib_dir/previous"
 link="$lib_dir/lyte-host"
 command_link="$install_root/usr/local/bin/lyte-host"
+user_command="$HOME/.local/bin/lyte-host"
 companions=(lyte-audio-check)
 
 # The id of the version a symlink target names, or failure when the target
@@ -160,6 +162,13 @@ link_command() {
     echo "$command_link -> $link"
 }
 
+# The user's own copy can come before /usr/local/bin on the PATH, and then
+# `lyte-host pair` runs whatever version it holds.
+name_user_command() {
+    [[ -e "$user_command" || -L "$user_command" ]] || return 0
+    echo "WARNING: $user_command is not this install's and can hide it: a shell may run that old lyte-host instead. To remove it: rm '$user_command'"
+}
+
 restart_service() {
     (( restart )) || return 0
     as_root "$systemctl_command" restart lyte-host
@@ -232,6 +241,7 @@ deploy() {
         echo "$link -> $id${current:+ (previous $current)}"
     fi
     link_command
+    name_user_command
     prune
     restart_service
 }

@@ -1236,6 +1236,12 @@ public final class Session {
             : config.cleanVideoQueueBudgetNS
     }
 
+    /// A fresh IDR is owed and `takeFreshKeyframeDemand` has not been
+    /// asked for it: the encoder loop has to be woken.
+    public var owesFreshKeyframe: Bool {
+        validator.owesFreshKeyframe || !freshKeyframes.pending.isEmpty
+    }
+
     /// The encoder-loop poll: the causes of a fresh IDR now owed (path
     /// promotion, client 0x10, a lifecycle demand; a demand may carry
     /// several coalesced causes), empty when none is. Clears every source;

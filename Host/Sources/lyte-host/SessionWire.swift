@@ -11,9 +11,9 @@
 //
 // Threads: the capture thread calls sendFrame and takeLegSnapshot; the
 // audio thread publishes into a narrow mailbox and only tries the session
-// lock; the janitor runs service() every 10 ms for shell work off the
-// lock; the SCHED_RR sender thread ppolls its wake eventfd, the sockets
-// and the session's next timer, then services and flushes. One lock
+// lock; the janitor runs service() for shell work off the lock when some
+// is queued; the SCHED_RR sender thread ppolls its wake eventfd, the
+// sockets and the session's next timer, then services and flushes. One lock
 // guards the Session and the outbox, so seq allocation, sealing, pacer
 // insertion and flush keep one order; it inherits priority, so a
 // preempted default-priority holder cannot stall the realtime sender.
@@ -80,6 +80,13 @@ final class HostListener {
     }
 
     deinit { lyte_netio_free(netio) }
+}
+
+/// What ends the janitor's wait, besides work the session queued for it.
+struct ShellWait {
+    var descriptors: [Int32] = []
+    /// When to look again regardless.
+    var timeoutNS: Int64 = 100_000_000
 }
 
 final class SessionWire {
@@ -187,9 +194,10 @@ final class SessionWire {
         set { withConfigLock { _clipboardImageApplyHandler = newValue } }
     }
     /// The host organs' service pass (clipboard D-Bus pumps, Avahi
-    /// watch), run once per `service()`, never under the lock.
-    private var _shellServiceHook: (() -> Void)?
-    var shellServiceHook: (() -> Void)? {
+    /// watch), run once per `service()`, never under the lock; returns
+    /// what they wait for.
+    private var _shellServiceHook: (() -> ShellWait)?
+    var shellServiceHook: (() -> ShellWait)? {
         get { withConfigLock { _shellServiceHook } }
         set { withConfigLock { _shellServiceHook = newValue } }
     }
@@ -326,7 +334,12 @@ final class SessionWire {
 
     /// The sender thread's wake eventfd, signaled when bytes are enqueued.
     private var wakeFd: Int32
-    /// `release()` ran: the media sockets and the wake eventfd are closed.
+    /// Signaled when a leg snapshot would carry what cannot wait for the
+    /// next beat, and when shell work is queued. Both stay readable until
+    /// their one waiter drains them, so no signal is lost.
+    private var legWakeFd: Int32
+    private var shellWakeFd: Int32
+    /// `release()` ran: the media sockets and the wake eventfds are closed.
     private var released = false
     /// Guards the sender thread's lifecycle flags below. Lock order:
     /// `lock` → `drainCondition` (takeLegSnapshot), never the reverse.
@@ -341,7 +354,7 @@ final class SessionWire {
     /// session-ending.
     private var drainFailed = false
 
-    /// Everything the capture loop consults per poll, in one session-lock
+    /// Everything the capture loop consults per pass, in one session-lock
     /// acquisition. Taking it consumes the pending IDR demand and rate
     /// directive.
     struct LegSnapshot {
@@ -381,6 +394,53 @@ final class SessionWire {
             frameByteCeiling: session?.frameByteCeiling(
                 fps: DirectEyeLeg.fps) ?? 0,
             idrOwed: session?.takeFreshKeyframeDemand().isEmpty == false)
+    }
+
+    /// The capture thread's wait: until `deadline` (monotonic), or sooner
+    /// when a forced IDR is owed or the session ended. Take a snapshot
+    /// after it.
+    func awaitLegWork(untilMicroseconds deadline: UInt64) {
+        let now = SystemMonotonicClock.nowMicroseconds
+        guard deadline > now else { return }
+        Self.wait(on: legWakeFd, timeoutNS: Int64(deadline - now) * 1_000)
+    }
+
+    /// The janitor's wait: until the session queues shell work, one of
+    /// `wait`'s descriptors is readable, or its timeout passes. Call
+    /// `service` after it.
+    func awaitShellWork(_ wait: ShellWait) {
+        Self.wait(on: shellWakeFd, or: wait.descriptors,
+                  timeoutNS: wait.timeoutNS)
+    }
+
+    /// Ends the janitor's wait now.
+    func wakeShell() { lyte_netio_wake_signal(shellWakeFd) }
+
+    private static func wait(
+        on wakeFd: Int32, or others: [Int32] = [], timeoutNS: Int64
+    ) {
+        let fds = [wakeFd] + others
+        let events = [Int16](repeating: Int16(POLLIN), count: fds.count)
+        var revents = [Int16](repeating: 0, count: fds.count)
+        _ = lyte_netio_wait(
+            fds, events, &revents, Int32(fds.count), timeoutNS)
+        if revents[0] != 0 { lyte_netio_wake_drain(wakeFd) }
+    }
+
+    /// Requires `lock`. Signals each waiter that has something to take.
+    private func wakeWaiters() {
+        if peerGone || session?.lifecycleState == .closed
+            || session?.owesFreshKeyframe == true {
+            lyte_netio_wake_signal(legWakeFd)
+        }
+        if routingAnnounceOwed || cursorAnnounceOwed
+            || !pendingAudioRouting.isEmpty
+            || !pendingClipboardApplies.isEmpty
+            || !pendingClipboardImageApplies.isEmpty
+            || !pendingBulkMessages.isEmpty
+            || !pendingPairingEvents.isEmpty {
+            wakeShell()
+        }
     }
 
     var counters: VideoChannelCounters { session.videoCounters }
@@ -451,8 +511,14 @@ final class SessionWire {
         self.listener = listener
         listenNetio = listener.netio
         wakeFd = lyte_netio_wake_new()
-        guard wakeFd >= 0 else {
-            throw HostError("sender wake eventfd failed (errno \(errno))")
+        legWakeFd = lyte_netio_wake_new()
+        shellWakeFd = lyte_netio_wake_new()
+        guard wakeFd >= 0, legWakeFd >= 0, shellWakeFd >= 0 else {
+            let why = errno
+            for fd in [wakeFd, legWakeFd, shellWakeFd] where fd >= 0 {
+                close(fd)
+            }
+            throw HostError("wake eventfd failed (errno \(why))")
         }
         scratch = UnsafeMutablePointer<UInt8>.allocate(
             capacity: Self.scratchCapacity)
@@ -491,7 +557,7 @@ final class SessionWire {
         recvScratch.deallocate()
     }
 
-    /// Stops the sender thread, closes the media sockets and wake eventfd,
+    /// Stops the sender thread, closes the media sockets and wake eventfds,
     /// and drops the shell hooks (the audio-routing handler retains this
     /// wire). The listening socket stays with its HostListener. Call after
     /// `shutdown`, once every calling thread has stopped. Idempotent.
@@ -519,8 +585,10 @@ final class SessionWire {
             lyte_netio_free(videoNetio)
             self.videoNetio = nil
         }
-        close(wakeFd)
+        for fd in [wakeFd, legWakeFd, shellWakeFd] { close(fd) }
         wakeFd = -1
+        legWakeFd = -1
+        shellWakeFd = -1
     }
 
     /// Opens the media sockets on first use, else re-connects them.
@@ -1038,6 +1106,8 @@ final class SessionWire {
             try flushOutbox()
         } catch {
             lock.unlock()
+            // The frame is queued: its fate is the sender thread's.
+            signalDrain()
             throw error
         }
         videoCommitLockHoldMaxNS = max(
@@ -1154,19 +1224,18 @@ final class SessionWire {
         }
     }
 
-    /// The janitor's pass: inbound datagrams, session timers, pacer
-    /// leftovers, then the shell work that must run off the lock.
-    func service() {
+    /// The janitor's pass: the shell work the session queued, run off the
+    /// lock, and the log lines that are due. Receives, timers and sends
+    /// are the sender thread's. Returns what to wait for next.
+    @discardableResult
+    func service() -> ShellWait {
         lock.lock()
         guard session != nil else {
             lock.unlock()
-            return
+            return ShellWait()
         }
-        serviceAndFlushLocked()
         pendingLogLines += lineLimiter.due(
             now: SystemMonotonicClock.nowNanoseconds)
-        // What this pass could not emit belongs to the sender thread.
-        let leftovers = !(session?.isIdle ?? true) || !outbox.isEmpty
         let requests = pendingAudioRouting
         pendingAudioRouting.removeAll()
         let announce = routingAnnounceOwed
@@ -1185,7 +1254,6 @@ final class SessionWire {
         pendingPairingEvents.removeAll()
         lock.unlock()
         flushLogLines()
-        if leftovers { signalDrain() }
         for event in pairingEvents {
             onPairingEvent(event)
         }
@@ -1208,8 +1276,9 @@ final class SessionWire {
         for data in imageApplies {
             clipboardImageApplyHandler?(data)
         }
-        shellServiceHook?()
+        let wait = shellServiceHook?() ?? ShellWait()
         driveBulkShell(bulk)
+        return wait
     }
 
     /// Buffered chan-8 messages through the BulkReceiveShell, then its
@@ -1405,7 +1474,7 @@ final class SessionWire {
     }
 
     /// The video posture's wake: stamped per injected input event and
-    /// read by the video leg each poll. Monotonic ns under configLock.
+    /// read by the video leg on each pass. Monotonic ns under configLock.
     private var _lastInputActivityNS: UInt64 = 0
     private var lastInputActivityNS: UInt64 {
         get { withConfigLock { _lastInputActivityNS } }
@@ -1414,16 +1483,20 @@ final class SessionWire {
 
     /// One session note from a shell thread, under `lock`, skipped
     /// unless established; a service pass and flush follow so its sends
-    /// leave now. `before` runs under the lock either way.
+    /// leave now, and the sender thread is woken for the rest: what the
+    /// pacer or a full socket held back, and timers this armed sooner than
+    /// the one it sleeps to. `before` runs under the lock either way.
     private func withEstablishedSession(
         before: () -> Void = {},
         _ note: (Session, _ now: UInt64, _ hostMicroseconds: UInt64)
             -> [SessionEvent]
     ) {
         lock.lock()
-        defer { lock.unlock() }
         before()
-        guard let session else { return }
+        guard let session else {
+            lock.unlock()
+            return
+        }
         for event in note(
             session, SystemMonotonicClock.nowNanoseconds,
             SystemMonotonicClock.nowMicroseconds
@@ -1431,6 +1504,8 @@ final class SessionWire {
             execute(event)
         }
         serviceAndFlushLocked()
+        lock.unlock()
+        signalDrain()
     }
 
     /// Requires `lock`. A failure is recorded and printed; the drain
@@ -1483,6 +1558,7 @@ final class SessionWire {
             return false
         }
         peerGone = true
+        wakeWaiters()
         emit("""
             session: client unreachable (ICMP port closed after its path \
             went silent — it exited) — closing cleanly
@@ -1523,8 +1599,7 @@ final class SessionWire {
     private func drainLoop() {
         // The first pass reads every socket; later ones only those the
         // last wait saw readable (a socket skipped while it holds data
-        // stays readable and ends the next wait at once). The janitor's
-        // service pass still reads every socket every 10 ms.
+        // stays readable and ends the next wait at once).
         var readable: Set<Int32>?
         while true {
             drainCondition.lock()
@@ -1543,6 +1618,7 @@ final class SessionWire {
                 let firstFailure = !drainFailed
                 drainFailed = true
                 drainCondition.unlock()
+                lyte_netio_wake_signal(legWakeFd)
                 if firstFailure {
                     print("session: wire drain failed (\(error)) — closing")
                 }
@@ -1651,6 +1727,7 @@ final class SessionWire {
         // video would turn kernel backpressure into an unbounded queue,
         // so only latency classes are released until it drains.
         pumpForSocketState(session)
+        wakeWaiters()
     }
 
     private func receiveAll(

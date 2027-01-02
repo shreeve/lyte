@@ -109,6 +109,23 @@ grep -Fq "$command_link" <<< "$note" || fail "a foreign command was not named"
 [[ "$(cat "$command_link")" == hand-placed ]] || fail "a foreign command was replaced"
 rm -f "$command_link"
 
+# A copy in the seat user's ~/.local/bin can come first on PATH: every
+# deploy names it and the command that removes it, and leaves it there. A
+# link counts even when its target is gone.
+[[ "$("$deploy" "$b")" != *"$HOME/.local/bin"* ]] || fail "named a command that is not there"
+mkdir -p "$HOME/.local/bin"
+user_command="$HOME/.local/bin/lyte-host"
+printf 'user-local\n' > "$user_command"
+note="$("$deploy" "$b")"
+grep -Fq "rm '$user_command'" <<< "$note" || fail "no command to remove the user's own lyte-host"
+[[ "$(cat "$user_command")" == user-local ]] || fail "a deploy touched the user's own lyte-host"
+rm -f "$user_command"
+ln -s "$HOME/.local/lib/lyte/gone" "$user_command"
+note="$("$deploy" "$b")"
+grep -Fq "rm '$user_command'" <<< "$note" || fail "a dangling user command was not named"
+[[ -L "$user_command" ]] || fail "a deploy removed the user's own link"
+rm -f "$user_command"
+
 # Without the seam every write goes through sudo to the root-owned
 # /usr/local/lib/lyte, and the seat user's home receives nothing.
 mkdir -p "$scratch/sudo-bin" "$scratch/home-real"
