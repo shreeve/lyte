@@ -13,6 +13,9 @@ Sparkle shows in the update window (docs/RELEASING.md).
   10 times a second. The first move, click, or key, or any motion, brings
   back 60 at once.
 
+- **The Mac app works the same as 0.7.3.** To get the change above, update the
+  Linux host from source.
+
 ## 0.7.3 — 2027-01-02
 
 - **Pairing takes one command and one click.** On the Linux host, run
