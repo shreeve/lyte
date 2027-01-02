@@ -41,7 +41,11 @@ struct ConnectionWindow: View {
             }
         }
         .navigationTitle(model.windowTitle)
-        .onOpenURL { openedLink = $0.absoluteString }
+        .onOpenURL { url in
+            // Whatever the system delivers, a link never takes the place
+            // of the one the person is reading.
+            if takesLinks { openedLink = url.absoluteString }
+        }
         .handlesExternalEvents(
             preferring: takesLinks ? ["*"] : [],
             allowing: takesLinks ? ["*"] : [])

@@ -1735,13 +1735,23 @@ final class SessionWire {
         for line in lines { print(line) }
     }
 
-    /// A client's request of this computer, which a stranger may not make.
+    /// Whether `event` asks something of this computer, which a stranger
+    /// may not. Every event is named, so a new one cannot pass unjudged.
     private static func asksSomething(_ event: SessionEvent) -> Bool {
         switch event {
         case .inputReceived, .audioRoutingRequested, .clipboardSetReceived,
              .clipboardImage, .bulkMessageReceived:
             true
-        default:
+        case .handshakeCompleted, .initiationWhileUnconfirmed, .beaconSent,
+             .beaconEchoAccepted, .idrRequested, .reliableCtrl, .arqIgnored,
+             .path, .dropped, .sendFailed, .capabilitiesAgreed,
+             .capabilitiesFailed, .modeTransitionSent, .teardownSent,
+             .lifecycleChanged, .sessionClosed, .inputSilenceElapsed,
+             .rateChanged, .videoBacklogPurged, .repairEnqueued,
+             .nackJudgedStale, .fecRegimeChanged, .audioRoutingStatusSent,
+             .audioTrackStateSent, .videoPostureStateSent,
+             .clipboardAnnounceSent, .clipboardAnnounceSuppressed,
+             .cursorShapeSent, .cursorShapeSuppressed:
             false
         }
     }

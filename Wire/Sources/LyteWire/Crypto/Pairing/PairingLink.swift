@@ -16,7 +16,6 @@
 
 import LyteCore
 
-
 public struct PairingLink: Hashable, Sendable {
     public let address: String
     public let port: UInt16

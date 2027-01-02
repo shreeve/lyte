@@ -1,6 +1,7 @@
 import CNetIO
 import Foundation
 import Glibc
+import HostCore
 import HostIO
 import HostSession
 import HostWire
@@ -33,6 +34,7 @@ final class PairingLoopbackTests: XCTestCase {
         let listener: HostListener
         let desk: PairingDesk
         let wire: SessionWire
+        let injector = RecordingInjector()
         private let lock = NSLock()
         private var _output = ""
         private var _exit: Int32?
@@ -57,6 +59,7 @@ final class PairingLoopbackTests: XCTestCase {
                         desk.noteStored(clientStaticPublicKey: key, saved: true)
                     }
                 })
+            wire.inputInjector = injector
         }
 
         func start(directory: String) {
@@ -176,6 +179,13 @@ final class PairingLoopbackTests: XCTestCase {
             return true
         }
 
+        func pressKey(seq: UInt32) throws {
+            try peer.send(InputEvent(
+                seq: seq, clientMicroseconds: micros,
+                body: .keyKeycode(keycode: 30, pressed: true)).encode(),
+                nowMicros: micros)
+        }
+
         /// The pairing exchange; true when the host's tag matched `pin`.
         func pair(pin: String) throws -> Bool {
             var run = try PairingPakeInitiator(
@@ -223,7 +233,9 @@ final class PairingLoopbackTests: XCTestCase {
         XCTAssertEqual(link.hostStaticPublicKey, hostStatic.publicKey)
 
         XCTAssertTrue(try early.dial())
+        try early.pressKey(seq: 1)
         try early.run(seconds: 0.5) { false }
+        XCTAssertEqual(rig.injector.count, 0, "a stranger cannot type")
         XCTAssertNil(rig.outcome, "connected, but not served before it pairs")
 
         XCTAssertTrue(try early.pair(pin: link.pin))
@@ -290,5 +302,33 @@ final class PairingLoopbackTests: XCTestCase {
             try client.run(seconds: 0.005) { false }
         }
         XCTAssertEqual(rig.exit, PairingCommand.Exit.paired, rig.output)
+        try client.pressKey(seq: 1)
+        for _ in 0..<500 where rig.injector.count == 0 {
+            rig.wire.service()
+            try client.run(seconds: 0.005) { false }
+        }
+        XCTAssertEqual(rig.injector.count, 1)
     }
+}
+
+private final class RecordingInjector: InputInjector, @unchecked Sendable {
+    let name = "recording"
+    private let lock = NSLock()
+    private var injected = 0
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return injected
+    }
+
+    func inject(_ event: InputEvent) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        injected += 1
+    }
+
+    func noteMonitorExtent(width: UInt32, height: UInt32) {}
+    func releaseHeld(_ scope: HeldInputBook.Scope) -> Int { 0 }
+    func stop() {}
 }

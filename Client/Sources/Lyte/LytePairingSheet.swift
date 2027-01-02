@@ -151,9 +151,11 @@ struct LytePairingSheet: View {
                 .multilineTextAlignment(.center)
             HStack {
                 Button("Cancel") { onDone(.cancelled) }
+                    .keyboardShortcut(.cancelAction)
+                // No default action: a web page can open this sheet under
+                // a person who is typing, and Return must not accept it.
                 Button("Pair") { startPairing() }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
             }
         }
     }
