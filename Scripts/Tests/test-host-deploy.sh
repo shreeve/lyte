@@ -50,6 +50,10 @@ id_b="$(id_of "$b")"
 [[ "$(readlink "$link")" == "$versions/$id_a/lyte-host" ]] || fail "wrong target"
 [[ "$("$link")" == alpha ]] || fail "link does not run the deployed binary"
 cmp "$a/lyte-audio-check" "$versions/$id_a/lyte-audio-check"
+# The command a person types (lyte-host pair) runs whatever is active.
+command_link="$LYTE_INSTALL_ROOT/usr/local/bin/lyte-host"
+[[ "$(readlink "$command_link")" == "$link" ]] || fail "no lyte-host on the PATH"
+[[ "$("$command_link")" == alpha ]] || fail "the command does not run the active binary"
 [[ "$(lyte_sha256 "$versions/$id_a/lyte-host")" == "$id_a"* ]] \
     || fail "version directory is not named by its digest"
 [[ ! -e "$lib/previous" ]] || fail "first deploy recorded a previous"
@@ -64,6 +68,7 @@ grep -Fq 'already deployed' <<< "$("$deploy" "$a")" \
 # A new binary flips the link and remembers the old one.
 "$deploy" "$b" >/dev/null
 [[ "$(active)" == "$id_b" && "$("$link")" == bravo ]] || fail "flip to bravo"
+[[ "$("$command_link")" == bravo ]] || fail "the command kept the old binary"
 [[ "$(cat "$lib/previous")" == "$id_a" ]] \
     || fail "the replaced version is not remembered"
 
@@ -94,6 +99,15 @@ done
 [[ -d "$versions/$(cat "$lib/previous")" ]] \
     || fail "pruning removed the previous version"
 [[ ! -e "$versions/$id_a" ]] || fail "oldest version survived pruning"
+
+# Something else under the command's name is the operator's: left as it
+# is, and named.
+rm -f "$command_link"
+printf 'hand-placed\n' > "$command_link"
+note="$("$deploy" "$b")"
+grep -Fq "$command_link" <<< "$note" || fail "a foreign command was not named"
+[[ "$(cat "$command_link")" == hand-placed ]] || fail "a foreign command was replaced"
+rm -f "$command_link"
 
 # Without the seam every write goes through sudo to the root-owned
 # /usr/local/lib/lyte, and the seat user's home receives nothing.

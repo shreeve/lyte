@@ -86,11 +86,9 @@ GPU that drives the display. Build and install it with
 
 ## Using Lyte
 
-1. **First connection.** Start the host in pairing mode
-   ([pairing a client](docs/OPERATIONS.md#pairing-a-client)); its console
-   shows the host key and a six-digit PIN. Pick the host in Lyte, paste
-   the key (Lyte checks it against the host's advertised identity) and
-   enter the PIN. When macOS asks whether Lyte may find devices on your
+1. **First connection.** On the Linux host, run `lyte-host pair`
+   ([pairing a client](docs/OPERATIONS.md#pairing-a-client)). Open the link
+   it shows on your Mac, or paste it into Lyte, and choose **Pair**. When macOS asks whether Lyte may find devices on your
    local network, choose **Allow**. From then on reconnects need nothing.
 2. **After that**, hosts on your network appear in the connection window
    by name; a paired host the network does not advertise appears as

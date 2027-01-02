@@ -91,7 +91,7 @@ What it does, idempotently:
 - Verifies the image's exact inventory, modes, and every SHA-256 manifest
   entry before changing anything.
 - Deploys the binary as a root-owned version under `/usr/local/lib/lyte`
-  (`deploy-host.sh`) and installs the legal payload in
+  (`deploy-host.sh`), links `/usr/local/bin/lyte-host` to it, and installs the legal payload in
   `/usr/local/share/doc/lyte/`. The seat user can run what the service
   runs but never change it.
 - Seeds the root-owned `/etc/lyte/host.conf` **once**, from an earlier
@@ -112,13 +112,14 @@ Before the first start, check the seeded `--advertise-interface` in
 when set, else the first wired (`en*` or `eth*`) interface it finds, and
 prints it; `CHANGE_ME` means it found none. Clients find the host over mDNS
 only on that interface. Keep the host on a trusted network while setting
-up. The seed allows unpaired clients that know the public key. After
-[pairing](../docs/OPERATIONS.md#pairing-a-client), add `--require-paired`
-to `LYTE_HOST_ARGS` to restrict the service to paired clients.
+up. The seed allows unpaired clients that know the public key. Add
+`--require-paired` to `LYTE_HOST_ARGS` to serve only
+[paired](../docs/OPERATIONS.md#pairing-a-client) clients.
 
 ```sh
 sudo systemctl start lyte-host
 tail -f ~/.local/state/lyte/host.log
+lyte-host pair                     # a link and a PIN for the first client
 ```
 
 ## Next

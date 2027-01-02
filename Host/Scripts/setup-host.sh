@@ -64,7 +64,8 @@ fi
 
 # --- pre-XDG leftovers: the layout before ~/.config/lyte --------------
 for OLD in /etc/lyte/lyte-host.conf /usr/local/bin/lyte-host /tmp/lyte-host-session.log; do
-    if [ -e "$OLD" ]; then
+    # The deploy's own /usr/local/bin/lyte-host is a symlink.
+    if [ -e "$OLD" ] && [ ! -L "$OLD" ]; then
         todo "pre-XDG leftover $OLD is unused by the current unit; once migrated:"
         printf '    sudo rm %s\n' "$OLD"
     fi

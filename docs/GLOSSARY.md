@@ -54,6 +54,10 @@ each.
 | roaming | The client re-acquiring a host that moved or restarted, keeping the window |
 | path migration | The host promoting a client's new address after a challenge/response |
 | pinned host | A host whose static key the client stored at pairing |
+| pairing link | `lyte://pair?…`: a host's address, port, static key, and single-use PIN in one line, from `lyte-host pair` |
+| pairing window | The five minutes at most in which a host may pair one client, opened by `lyte-host pair` |
+| fingerprint | The first 64 bits of a static key's SHA-256 in groups of four hex digits, for a person to compare |
+| stranger | With `--require-paired`, an unpaired client admitted only to pair |
 | retry cookie | Stateless HMAC token the host demands under a handshake flood |
 | capped-CQ | The encoder posture: constant quality under a rate cap sized so a frame fits one FEC group |
 

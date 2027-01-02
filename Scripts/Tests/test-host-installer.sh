@@ -100,6 +100,7 @@ exercise_image() {
     # nothing the service runs or reads its arguments from is in HOME.
     [[ -L "$lib/lyte-host" ]] || fail "no deployed link"
     cmp "$image/bin/lyte-host" "$lib/lyte-host"
+    cmp "$image/bin/lyte-host" "$install_root/usr/local/bin/lyte-host"
     case "$(readlink "$lib/lyte-host")" in
         "$lib/versions/"*/lyte-host) ;;
         *) fail "link escapes the versions directory" ;;
@@ -140,9 +141,9 @@ exercise_image() {
 
     if (( run_exec )); then
         log_dir="$home/.local/state/lyte"
-        args="--wire-listen 41151 --pair"
+        args="--wire-listen 41151 --no-audio"
         HOME="$home" run_exec_start "$unit" "$install_root" "$args"
-        grep -Fxq 'fake-host --wire-listen 41151 --pair' "$log_dir/host.log" \
+        grep -Fxq 'fake-host --wire-listen 41151 --no-audio' "$log_dir/host.log" \
             || fail "ExecStart did not run the host with LYTE_HOST_ARGS"
         expect_mode "$log_dir/host.log" 600
         # Over 64 MiB rotates to host.log.1 at the next start.
@@ -150,7 +151,7 @@ exercise_image() {
         HOME="$home" run_exec_start "$unit" "$install_root" "$args"
         [[ "$(wc -c < "$log_dir/host.log.1" | tr -d ' ')" == $((65537 * 1024)) ]] \
             || fail "oversized log was not rotated"
-        grep -Fxq 'fake-host --wire-listen 41151 --pair' "$log_dir/host.log"
+        grep -Fxq 'fake-host --wire-listen 41151 --no-audio' "$log_dir/host.log"
         [[ "$(wc -l < "$log_dir/host.log" | tr -d ' ')" == 1 ]] \
             || fail "the rotated log was not restarted"
         HOME="$home" run_exec_start "$unit" "$install_root" "$args"
@@ -174,6 +175,8 @@ exercise_image() {
 
     run_installer "$uninstaller" >/dev/null
     [[ ! -e "$lib" ]] || fail "uninstall left the root-owned versions"
+    [[ ! -L "$install_root/usr/local/bin/lyte-host" ]] \
+        || fail "uninstall left the lyte-host command"
     [[ ! -e "$install_root/usr/local/share/doc/lyte" ]] \
         || fail "uninstall left the legal payload"
     [[ ! -e "$unit" ]] || fail "uninstall left the unit"

@@ -23,6 +23,8 @@
 #   /usr/local/lib/lyte/versions/<id>/lyte-host
 #   /usr/local/lib/lyte/previous      id of the prior version
 #   /usr/local/lib/lyte/lyte-host -> versions/<id>/lyte-host
+#   /usr/local/bin/lyte-host -> /usr/local/lib/lyte/lyte-host, for
+#       `lyte-host pair`, unless something else has that name
 #
 # LYTE_INSTALL_ROOT and LYTE_SYSTEMCTL are test seams (lib/host-common.sh):
 # the layout lands under the prefix and nothing escalates.
@@ -73,6 +75,7 @@ system_side
 versions="$lib_dir/versions"
 previous_file="$lib_dir/previous"
 link="$lib_dir/lyte-host"
+command_link="$install_root/usr/local/bin/lyte-host"
 companions=(lyte-audio-check)
 
 # The id of the version a symlink target names, or failure when the target
@@ -141,6 +144,20 @@ flip_link() {
         write_previous "$current"
     fi
     as_root touch "$versions/$id" # recency for pruning
+}
+
+# Puts `lyte-host` on the PATH, so `lyte-host pair` runs the active
+# version. Anything else already there is the operator's and stays.
+link_command() {
+    if [[ -L "$command_link" && "$(readlink "$command_link")" == "$link" ]]; then
+        return 0
+    elif [[ -e "$command_link" || -L "$command_link" ]]; then
+        echo "$command_link is not this install's and was left alone; use $link for lyte-host pair"
+        return 0
+    fi
+    as_root install -d -m 0755 "$(dirname "$command_link")"
+    as_root ln -s "$link" "$command_link"
+    echo "$command_link -> $link"
 }
 
 restart_service() {
@@ -214,6 +231,7 @@ deploy() {
     else
         echo "$link -> $id${current:+ (previous $current)}"
     fi
+    link_command
     prune
     restart_service
 }

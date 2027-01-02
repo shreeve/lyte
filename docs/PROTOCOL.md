@@ -169,14 +169,23 @@ Pinned by `noise-v1.json`.
 
 ## Pairing
 
-A first connect runs trust-on-first-use Noise, then CPace
-(CPACE-X25519-SHA512) over the sealed ARQ CTRL stream, bound to the Noise
+A first connect runs Noise to the host static key the person was given,
+then CPace (CPACE-X25519-SHA512) over the sealed ARQ CTRL stream, bound to the Noise
 handshake hash and both statics. The host shows a 6-digit PIN; the client
 submits exactly six ASCII digits (`PairingPin.normalize` strips spaces and
 hyphens and refuses every other digit form). Messages: 0x0B share A, 0x0C
 share B + tag, 0x0D confirm, 0x0E reject. Success pins both statics; later
 connects are plain Noise IK. Hosts admit unpaired clients unless started
 with `--require-paired` (see [operator steps](OPERATIONS.md#pairing-a-client)).
+`lyte-host pair` also shows the host's address, port, static key and PIN as
+one line, which never travels on the wire:
+
+```text
+lyte://pair?host=<IPv4>&port=<port>&key=<static key, base64url, 43 digits>&pin=<six digits>
+```
+
+Each field appears exactly once, in any order, with nothing else
+(`PairingLink`). A host that is not pairing ignores pairing messages.
 The native client retains its key across dials. The browser supplies a
 new client key on each dial, including a reconnect.
 
