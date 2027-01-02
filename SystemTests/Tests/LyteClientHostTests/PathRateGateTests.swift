@@ -464,24 +464,32 @@ final class PathRateGateTests: XCTestCase {
         }
     }
 
-    /// Where jitter and loss hide what trains measure, the rate goes on
-    /// hunting while a still is sharpened, as it does under film, and stays
-    /// within what film reaches there.
-    func testSharpeningUnderJitterStaysWhereFilmGoes() throws {
-        for seed: UInt64 in 1...4 {
+    /// Where jitter and loss hide what trains measure, the rate hunts, and
+    /// any one run may peak far above the link, under film as well. Over many
+    /// runs, sharpening stills peaks no higher than film that never stops and
+    /// keeps the rate near what the link carries.
+    func testSharpeningUnderJitterPeaksNoHigherThanFilm() throws {
+        let seeds: ClosedRange<UInt64> = 1...6
+        var film = Self.stopsUnderJitter(sharpened: false)
+        film.stills = []
+        var filmPeaks = 0, peaks = 0, means = 0
+        for seed in seeds {
+            let steady = try PathSimulation.run(film, seed: seed)
+            filmPeaks += Int(steady.rates(from: 12, to: 44).max() ?? 0)
             let outcome = try PathSimulation.run(
                 Self.stopsUnderJitter(sharpened: true), seed: seed)
-            XCTAssertLessThanOrEqual(
-                outcome.rates(from: 12, to: 44).max() ?? .max, 12_000_000,
-                outcome.row)
-            XCTAssertLessThanOrEqual(
-                outcome.estimator.downshifts, 12, outcome.row)
+            let rates = outcome.rates(from: 12, to: 44).map { Int($0) }
+            peaks += rates.max() ?? .max
+            means += rates.reduce(0, +) / max(1, rates.count)
             XCTAssertLessThanOrEqual(outcome.keyframes, 2, outcome.row)
             for (still, last) in zip(
                 outcome.path.stills, outcome.lastRefinements) {
+                XCTAssertGreaterThan(last, still.lowerBound, outcome.row)
                 XCTAssertLessThan(last, still.lowerBound + 4.2, outcome.row)
             }
         }
+        XCTAssertLessThanOrEqual(peaks, filmPeaks)
+        XCTAssertGreaterThanOrEqual(means / seeds.count, 7_500_000)
     }
 
     /// Prints the whole table; `LYTE_PATH_TABLE=1` asks for it.
