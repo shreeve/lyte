@@ -103,8 +103,8 @@ public struct PairingTerminal {
             "",
             "PIN: \(offer.pin)",
             "",
-            "The link and the PIN work once, for \(Self.clock(offer.seconds)) "
-                + "minutes. Keep them private.",
+            "The link and the PIN work once, for \(offer.seconds / 60) minutes. "
+                + "Keep them private.",
         ]
         if addresses.count > 1 {
             lines.append(

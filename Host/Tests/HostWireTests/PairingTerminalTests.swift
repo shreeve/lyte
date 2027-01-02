@@ -43,6 +43,9 @@ final class PairingTerminalTests: XCTestCase {
             XCTAssertEqual(lines.contains { $0.contains("\u{1B}") }, code)
             XCTAssertTrue(lines.contains(link), "\(lines)")
             XCTAssertTrue(lines.contains("PIN: 042917"))
+            XCTAssertTrue(lines.contains {
+                $0.hasPrefix("The link and the PIN work once, for 5 minutes.")
+            })
         }
     }
 
