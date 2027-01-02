@@ -87,7 +87,7 @@ public struct ClientKeystore: Equatable, Sendable {
     public func serialized() -> String {
         var lines = [
             "# lyte-host paired clients — one static public key per line",
-            "# (64 hex chars, optional note). Managed by `lyte-host --pair`.",
+            "# (64 hex chars, optional note). Managed by `lyte-host pair`.",
         ]
         for entry in entries {
             let hex = Hex.string(entry.publicKey)

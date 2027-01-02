@@ -25,6 +25,7 @@ import LyteCore
 import CNetIO
 import Foundation
 import HostCore
+import HostIO
 import HostSession
 import HostWire
 import LyteWire
@@ -112,9 +113,17 @@ final class SessionWire {
     /// RetryChallenges owed to the tuples that asked, sent after the wait
     /// pass's released datagrams.
     private var pendingChallenges: [(datagram: [UInt8], to: FourTuple)] = []
-    /// Non-nil = pairing mode: the service consumes the pairing CTRL
-    /// types off the reliable stream; replies ride sendReliable.
-    private let pairing: PairingResponderService?
+    /// Claims the pairing CTRL types off the reliable stream; replies
+    /// ride sendReliable. Nil = this run never pairs.
+    private let pairing: PairingDesk?
+    /// The client is outside the paired set this host requires, and is
+    /// here only to pair: until it has, it is not the awaited client, its
+    /// requests are dropped, and it is let go at `strangerDeadlineNS`.
+    private var isStranger = false
+    private var strangerDeadlineNS: UInt64 = 0
+    private static let strangerLifetimeNS: UInt64 = 20_000_000_000
+    /// For the last reply to leave once the pairing window has closed.
+    private static let strangerLingerNS: UInt64 = 1_000_000_000
     private let onPairingEvent: (PairingResponderService.Event) -> Void
 
     private var outbox = SocketOutbox()
@@ -428,7 +437,7 @@ final class SessionWire {
         listener: HostListener,
         rateBitsPerSecond: Int,
         capabilities: Capabilities = .wireDefault,
-        pairing: PairingResponderService? = nil,
+        pairing: PairingDesk? = nil,
         onPairingEvent: @escaping (PairingResponderService.Event) -> Void
             = { _ in }
     ) throws {
@@ -569,6 +578,9 @@ final class SessionWire {
                     datagram, now: SystemMonotonicClock.nowNanoseconds)
             }
             session = answered
+            isStranger = handshake.isStranger
+            strangerDeadlineNS = SystemMonotonicClock.nowNanoseconds
+                + Self.strangerLifetimeNS
             for event in events { execute(event) }
         } catch {
             emit("noise: answering message 1 failed: \(error)")
@@ -656,6 +668,9 @@ final class SessionWire {
     /// session whose lifecycle closes is discarded. So no replayed,
     /// spoofed or abandoned message 1 can lock out the next client.
     ///
+    /// A stranger admitted to pair stays in this wait, so nothing opens
+    /// for it before it has.
+    ///
     /// `idle` runs off the lock once per wait pass: every 10 ms while no
     /// handshake is answered, every 2 ms while an answered one's timers
     /// run, and at once when a datagram arrives.
@@ -701,9 +716,10 @@ final class SessionWire {
                             — discarded, awaiting a client
                             """)
                         handshakesAbandoned += 1
-                        discardUnconfirmedSession()
+                        discardAwaitedSession()
                     }
                 }
+                releaseSpentStranger(now: SystemMonotonicClock.nowNanoseconds)
                 // Message 2 and the opening words, then the challenges.
                 if let session {
                     pumpForSocketState(session)
@@ -715,10 +731,11 @@ final class SessionWire {
                 flushLogLines()
                 throw error
             }
-            let done = session?.isPeerConfirmed == true
+            let done = session?.isPeerConfirmed == true && !isStranger
             let answered = session != nil
             lock.unlock()
             flushLogLines()
+            runPendingPairingEvents()
             if done {
                 signalDrain()
                 return .established
@@ -768,6 +785,8 @@ final class SessionWire {
             }
             guard initiation else { return }
         }
+        listener.acceptor.admitsStrangers = pairing?.admitsStrangers(
+            now: SystemMonotonicClock.nowNanoseconds) ?? false
         let decision = listener.acceptor.accept(
             datagram[...], from: tuple,
             now: SystemMonotonicClock.nowNanoseconds)
@@ -792,7 +811,7 @@ final class SessionWire {
                     \(tuple.remoteAddress):\(tuple.remotePort) replaces \
                     the unconfirmed one
                     """)
-                discardUnconfirmedSession()
+                discardAwaitedSession()
             }
             answer(handshake)
         }
@@ -809,9 +828,25 @@ final class SessionWire {
         pendingChallenges.removeAll(keepingCapacity: true)
     }
 
-    /// Requires `lock`. Drops an unconfirmed session and its queue; the
-    /// media sockets stay open for the next handshake.
-    private func discardUnconfirmedSession() {
+    /// Requires `lock`. Lets a confirmed stranger go when it has left,
+    /// stayed too long, or outlived the pairing window.
+    private func releaseSpentStranger(now: UInt64) {
+        guard isStranger, let session, session.isPeerConfirmed else { return }
+        if pairing?.isOpen != true {
+            strangerDeadlineNS = min(
+                strangerDeadlineNS, now + Self.strangerLingerNS)
+        }
+        guard session.lifecycleState == .closed || now >= strangerDeadlineNS
+        else { return }
+        emit("pairing: an unpaired client left without pairing")
+        discardAwaitedSession()
+    }
+
+    /// Requires `lock`. Drops a session the wait will not return, and its
+    /// queue; the media sockets stay open for the next handshake.
+    private func discardAwaitedSession() {
+        pendingPairingEvents += pairing?.sessionEnded() ?? []
+        isStranger = false
         outbox.dropAll()
         blockedLane = nil
         noBufferBackoff = false
@@ -1312,7 +1347,7 @@ final class SessionWire {
     func endPairing() {
         guard let pairing else { return }
         lock.lock()
-        let events = pairing.sessionEnded().events
+        let events = pairing.sessionEnded()
         lock.unlock()
         for event in events { onPairingEvent(event) }
     }
@@ -1700,9 +1735,31 @@ final class SessionWire {
         for line in lines { print(line) }
     }
 
+    /// Whether `event` asks something of this computer, which a stranger
+    /// may not. Every event is named, so a new one cannot pass unjudged.
+    private static func asksSomething(_ event: SessionEvent) -> Bool {
+        switch event {
+        case .inputReceived, .audioRoutingRequested, .clipboardSetReceived,
+             .clipboardImage, .bulkMessageReceived:
+            true
+        case .handshakeCompleted, .initiationWhileUnconfirmed, .beaconSent,
+             .beaconEchoAccepted, .idrRequested, .reliableCtrl, .arqIgnored,
+             .path, .dropped, .sendFailed, .capabilitiesAgreed,
+             .capabilitiesFailed, .modeTransitionSent, .teardownSent,
+             .lifecycleChanged, .sessionClosed, .inputSilenceElapsed,
+             .rateChanged, .videoBacklogPurged, .repairEnqueued,
+             .nackJudgedStale, .fecRegimeChanged, .audioRoutingStatusSent,
+             .audioTrackStateSent, .videoPostureStateSent,
+             .clipboardAnnounceSent, .clipboardAnnounceSuppressed,
+             .cursorShapeSent, .cursorShapeSuppressed:
+            false
+        }
+    }
+
     /// Executes one session event under `lock`; prints go through `emit`
     /// and slow shell work is only buffered.
     private func execute(_ event: SessionEvent) {
+        if isStranger, Self.asksSomething(event) { return }
         switch event {
         case .handshakeCompleted(let remote):
             emit("""
@@ -1724,8 +1781,7 @@ final class SessionWire {
             if let pairing, let hash = session.handshakeHash {
                 pendingPairingEvents += pairing.sessionEstablished(
                     clientStaticPublicKey: remote,
-                    noiseHandshakeHash: hash
-                ).events
+                    noiseHandshakeHash: hash)
             }
         case .beaconSent:
             break // 1 Hz; the final stats line carries the count
@@ -1734,8 +1790,7 @@ final class SessionWire {
                 emit("beacon: echo \(seq) offset \(offset) µs rtt \(rtt) µs")
             }
         case .reliableCtrl(let group, let message):
-            // The pairing service claims its four CTRL types; anything
-            // else is logged.
+            // Pairing claims its four CTRL types; anything else is logged.
             if let pairing,
                let output = pairing.handleReliableCtrl(
                    message, now: SystemMonotonicClock.nowNanoseconds
@@ -1749,6 +1804,10 @@ final class SessionWire {
                     } catch {
                         emit("pairing: reply send failed: \(error)")
                     }
+                }
+                for case .paired(let client) in output.events {
+                    listener.acceptor.pair(client)
+                    isStranger = false
                 }
                 // The keystore write runs off the lock in service().
                 pendingPairingEvents.append(contentsOf: output.events)

@@ -7,13 +7,8 @@ live state: [HANDOFF.md](HANDOFF.md).
 
 - **Enforce pairing (owner: before 1.0).** The standing conf does not pass
   `--require-paired`, so any client that knows the host's public key gets a
-  full session, and `--pair` admits the connecting client before it pairs.
-  Test that unknown clients cannot get desktop access before confirmation,
-  failed or expired attempts leave trust unchanged, and paired clients can
-  reconnect. Coordinate this change with browser identity below.
-  Wanted: require-paired by default, and a pairing arm inside the running
-  service (a signal or control socket that mints a PIN) instead of stop,
-  hand-run, restart.
+  full session. Wanted: require-paired by default. Coordinate this change
+  with browser identity below.
 - **Password-free sudo on pup.** The host now runs a root-owned binary
   with root-owned knobs, but pup's seat user has `NOPASSWD: ALL`, so any
   code running as that user is root anyway. Narrow it (for example to

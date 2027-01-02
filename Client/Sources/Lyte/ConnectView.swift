@@ -2,25 +2,30 @@ import SwiftUI
 import AppKit
 import LyteTransport
 import LyteUI
+import LyteWire
 
 /// The window's empty state: discovered Lyte hosts and pairing. Melts
 /// away when the stream starts.
 struct ConnectView: View {
     @Bindable var model: ConnectionModel
+    /// The pairing sheet's target.
+    @Binding var pairingTarget: PairingTarget?
+    /// A pairing link opened from elsewhere, until this view takes it up.
+    @Binding var openedLink: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var lyteHosts: [DiscoveredLyteHost] = []
     @State private var browsing = false
     @State private var accessProblem: LocalNetworkAccessProblem?
     @State private var rescanWhenActive = false
-    // The pairing sheet's target, and a pinned-store snapshot for the
-    // paired badges: read when the view appears and after every write,
-    // never per render.
-    @State private var pairingTarget: DiscoveredLyteHost?
+    // A pinned-store snapshot for the paired badges: read when the view
+    // appears and after every write, never per render.
     @State private var pinnedStore = PinnedHostStore()
     // The typed address, and the one awaiting "which paired host is
     // this?" when no pin knows it.
     @State private var typedAddress = ""
     @State private var typedTarget: TypedHostAddress?
+    // Why an opened link is no use.
+    @State private var linkProblem: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,19 +55,57 @@ struct ConnectView: View {
             }
             .ignoresSafeArea()
         }
-        .onAppear { pinnedStore = loadPinnedHosts() }
+        .onAppear {
+            pinnedStore = loadPinnedHosts()
+            takeOpenedLink()
+        }
+        .onChange(of: openedLink) { takeOpenedLink() }
         .task { await browse() }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active, rescanWhenActive else { return }
             if case .failed = model.phase { model.phase = .pickHost }
             Task { await browse(afterSettings: true) }
         }
-        .sheet(item: $pairingTarget) { host in
-            LytePairingSheet(host: host) { pairedNow in
-                if pairedNow { pinnedStore = loadPinnedHosts() }
+        .sheet(item: $pairingTarget) { target in
+            LytePairingSheet(target: target) { ending in
                 pairingTarget = nil
+                switch ending {
+                case .cancelled:
+                    break
+                case .paired:
+                    pinnedStore = loadPinnedHosts()
+                case .connect(let host):
+                    pinnedStore = loadPinnedHosts()
+                    Task { await model.connectLyte(host) }
+                }
             }
         }
+        .alert(
+            "Lyte can’t use this link",
+            isPresented: Binding(
+                get: { linkProblem != nil },
+                set: { if !$0 { linkProblem = nil } })
+        ) {
+            Button("OK") { linkProblem = nil }
+        } message: {
+            Text(linkProblem ?? "")
+        }
+    }
+
+    /// Shows the pairing sheet for a link this window was opened with, or
+    /// says why not. The sheet contacts nobody until its Pair button.
+    private func takeOpenedLink() {
+        guard let text = openedLink else { return }
+        openedLink = nil
+        switch PairingLink.parse(text) {
+        case .success(let link): pair(with: link)
+        case .failure(let problem): linkProblem = problem.message
+        }
+    }
+
+    private func pair(with link: PairingLink) {
+        pairingTarget = PairingTarget(
+            link: link, sighted: lyteHosts, pins: pinnedStore)
     }
 
     // MARK: - Hosts
@@ -113,17 +156,27 @@ struct ConnectView: View {
     /// an optional port, dialed like any listed host.
     private var typedAddressField: some View {
         let parsed = TypedHostAddress.parse(typedAddress)
+        let link = PairingLink.isLink(typedAddress)
+            ? PairingLink.parse(typedAddress) : nil
+        let usable = link.map { (try? $0.get()) != nil }
+            ?? ((try? parsed.get()) != nil)
         return VStack(spacing: 4) {
             HStack(spacing: 6) {
                 TextField("Host address", text: $typedAddress,
-                          prompt: Text("Host name or IPv4 address[:port]"))
+                          prompt: Text("Host name, IPv4 address, or pairing link"))
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 260)
+                    .frame(width: 300)
                     .onSubmit(connectTyped)
-                Button("Connect", action: connectTyped)
-                    .disabled((try? parsed.get()) == nil)
+                Button(link == nil ? "Connect" : "Pair…", action: connectTyped)
+                    .disabled(!usable)
             }
-            if case .failure(let problem) = parsed, problem != .empty {
+            if let link {
+                if case .failure(let problem) = link {
+                    Text(problem.message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            } else if case .failure(let problem) = parsed, problem != .empty {
                 Text(problem.message)
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -143,7 +196,9 @@ struct ConnectView: View {
                     Task { await model.connectLyte(typed.dialing(pinned)) }
                 }
             }
-            Button("Pair a New Host…") { pairingTarget = typed.unpaired }
+            Button("Pair a New Host…") {
+                pairingTarget = PairingTarget(host: typed.unpaired)
+            }
         } message: { _ in
             Text("A paired host is dialed under its pinned identity; a new one pairs with its key and PIN.")
         }
@@ -153,12 +208,17 @@ struct ConnectView: View {
     /// an address no pin knows asks which paired host lives there, or
     /// pairs a new one — never a dial without a pinned or pasted key.
     private func connectTyped() {
+        if let link = try? PairingLink.parse(typedAddress).get() {
+            typedAddress = ""
+            pair(with: link)
+            return
+        }
         guard case .success(let typed) = TypedHostAddress.parse(typedAddress)
         else { return }
         if let pinned = typed.pinned(in: pinnedStore) {
             Task { await model.connectLyte(typed.dialing(pinned)) }
         } else if pinnedStore.hosts.isEmpty {
-            pairingTarget = typed.unpaired
+            pairingTarget = PairingTarget(host: typed.unpaired)
         } else {
             typedTarget = typed
         }
@@ -246,7 +306,7 @@ struct ConnectView: View {
                     updatePins(host) { $0.unpin(publicKeyHash: $1) != nil }
                 }
             } else {
-                Button("Pair…") { pairingTarget = host }
+                Button("Pair…") { pairingTarget = PairingTarget(host: host) }
             }
         }
     }
@@ -286,7 +346,7 @@ struct ConnectView: View {
                     .foregroundStyle(.green)
                     .labelStyle(.titleAndIcon)
             } else {
-                Button("Pair…") { pairingTarget = host }
+                Button("Pair…") { pairingTarget = PairingTarget(host: host) }
                     .controlSize(.small)
             }
         }

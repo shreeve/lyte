@@ -123,6 +123,18 @@ if [ -n "${LYTE_RELEASE_VERSION:-}" ]; then
   fi
   SHORT_VERSION="$LYTE_RELEASE_VERSION"
 fi
+# Only a release answers lyte:// links. A development copy shares its bundle
+# identity, so a clicked link could otherwise launch it in place of the
+# installed app. Pasting a link works in every build.
+URL_TYPES=""
+if [ -n "${LYTE_RELEASE_VERSION:-}" ] && [ "$DIAGNOSTICS" -eq 0 ]; then
+  URL_TYPES="<key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key> <string>dev.shreeve.lyte.pair</string>
+        <key>CFBundleTypeRole</key> <string>Viewer</string>
+        <key>CFBundleURLSchemes</key> <array><string>lyte</string></array>
+    </dict></array>"
+fi
 SPARKLE_KEYS=""
 if [ "$DIAGNOSTICS" -eq 0 ]; then
   if [ ! -s Client/Updates/sparkle-public-key.txt ]; then
@@ -257,6 +269,7 @@ cat > "$STAGED_APP/Contents/Info.plist" <<EOF
     <string>Lyte discovers and streams from Lyte hosts on your local network.</string>
     <key>NSBonjourServices</key>
     <array><string>_lyte._udp</string></array>
+    ${URL_TYPES}
     <key>SUEnableInstallerLauncherService</key> <false/>
     ${SPARKLE_KEYS}
     ${DIAGNOSTIC_ENTRY_POINTS}

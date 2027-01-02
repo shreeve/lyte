@@ -48,7 +48,7 @@ Client never depends on Host and Host never depends on Client. Only
 
 | Target | Kind | Owns |
 |---|---|---|
-| `LyteWire` | sans-IO | Envelope, channels, CTRL registry, FEC, ARQ, Noise, CPace pairing, retry cookie, capabilities, lifecycle, beacon/feedback, video packetizer/assembler, audio framer/depacketizer, bulk and clipboard engines |
+| `LyteWire` | sans-IO | Envelope, channels, CTRL registry, FEC, ARQ, Noise, CPace pairing, the pairing link and key fingerprint, retry cookie, capabilities, lifecycle, beacon/feedback, video packetizer/assembler, audio framer/depacketizer, bulk and clipboard engines |
 | `CNanorsWire` | C leaf | Reed-Solomon GF(2⁸) (nanors), reached only through `Fec/NanorsBackend.swift` |
 | `LyteWireTestKit` | test kit | The vector-file loader (`FrozenVectorFile`, `WireVectors`), `SimNet`, `SplitMix64`, `SealedCtrlPeer`, `NoisePair`, ARQ and bulk-transfer harnesses |
 | `LyteWireVectorGen` | test library | Every `Wire/Vectors/*.json` file's model and builder, in one `vectorFileBuilders` registry; test targets only |
@@ -58,11 +58,11 @@ Client never depends on Host and Host never depends on Client. Only
 
 | Target | Kind | Owns |
 |---|---|---|
-| `HostCore` | sans-IO | HEVC parameter-set and slice-header writers ("pens"), `Pacer`, kernel-pressure governor, `HostServiceLoop`, audio tripwire, `StillRefiner`, quiet-video pacer, screen sampling cadence |
+| `HostCore` | sans-IO | HEVC parameter-set and slice-header writers ("pens"), `Pacer`, kernel-pressure governor, `HostServiceLoop`, audio tripwire, `StillRefiner`, quiet-video pacer, screen sampling cadence, `QrCode` |
 | `HostSession` | sans-IO | Responder policy: `HandshakeAcceptor` (the process's handshake admission and its memory of answered message 1s) over `HandshakeGate` (rate limit, retry cookies), lifecycle lane, path validation |
-| `HostWire` | sans-IO | `Session` (Noise responder, sealing, ARQ lanes, beacons), `VideoChannel` (packetize, FEC, repair store), `RateEstimator`, `SocketOutbox`, `VideoAdmissionGate`, encoder VBV/HRD policy, pairing responder, client keystore |
+| `HostWire` | sans-IO | `Session` (Noise responder, sealing, ARQ lanes, beacons), `VideoChannel` (packetize, FEC, repair store), `RateEstimator`, `SocketOutbox`, `VideoAdmissionGate`, encoder VBV/HRD policy, pairing responder, `PairingWindow` (when the host may pair), `PairingControl` and `PairingTerminal` (what `lyte-host pair` is told and shows), client keystore |
 | `HostWireTestKit` | test kit | `HostSessionHarness` and `PeerBackedClient`: a shipping `Session` in virtual time for the gate tests and SystemTests |
-| `HostIO` | adapter | `HostPaths` (XDG layout, legacy identity adoption), `SecretFile`, `HostLog` (in-process log rotation), `BulkFileStore` |
+| `HostIO` | adapter | `HostPaths` (XDG layout, legacy identity adoption), `SecretFile`, `HostLog` (in-process log rotation), `BulkFileStore`, `PairingDesk` and `PairingCommand` (the two ends of the pairing control socket) |
 | `HostAudio` | policy | 5 ms hard-CBR Opus over `COpus` |
 | `HostEye` | Linux | Direct Eye: DRM scanout import, GPU pixel fingerprint, NV12/AYUV EGL blit, VAAPI encoder seat, cursor plane |
 | `CDRM` `CGBM` `CEGL` `CVA` `CPipeWire` `CDBus` | Linux module maps | System libraries |
@@ -129,15 +129,20 @@ while queued video already holds its latency budget. Chroma is fixed when a
 session's encoder opens; a 4:4:4 agreement that arrives later takes effect
 at the next reconnect.
 
-Without `--seconds` or `--pair`, `lyte-host --wire-listen` is a service: it
+Without `--seconds`, `lyte-host --wire-listen` is a service: it
 serves sessions in turn in one process. The listening socket and its
 handshake acceptor (flood gate, cookie mode and answered message 1s span
 every session), Avahi advertisement, uinput devices, clipboard leaf and the EGL/DRM context stay
 up; each client gets a fresh `SessionWire`, `AudioWire` and encoder stream
 (first frame an IDR), and the process ID stays the same across sessions. A
 failed session or a display mode change exits the process and systemd
-restarts it (`HostServiceLoop`). `--seconds N` or `--pair` serves one
+restarts it (`HostServiceLoop`). `--seconds N` serves one
 session.
+
+`lyte-host pair` is a second process that only talks to the running one. It
+asks over a private Unix socket; the service's `PairingDesk` opens a
+`PairingWindow` and answers with the PIN and what the link needs. The
+connection is the window's lease, so closing it in any way ends the window.
 
 ### Client (macOS)
 
@@ -203,9 +208,11 @@ the current package graph.
 | Host session loop | `HostCore/HostServiceLoop.swift`, `lyte-host/HostApplication.swift` |
 | Host paths and identity | `HostIO/HostPaths.swift`; runbook in [OPERATIONS.md](OPERATIONS.md) |
 | Client initiator | `LyteClientSession` (native and browser) |
-| Connect and roaming dials | `LyteClientCore/RoamingPolicy.swift`, `Lyte/ConnectionModel+Roaming.swift`; typed addresses in `Lyte/ConnectAddress.swift` |
+| Connect and roaming dials | `LyteClientCore/RoamingPolicy.swift`, `Lyte/ConnectionModel+Roaming.swift`; typed addresses in `Lyte/ConnectAddress.swift`; pairing links in `Lyte/PairingTarget.swift` |
 | Input forwarding | `Lyte/InputForwardingPolicy.swift` (⌘-letter as Ctrl, held-key release, lone-Super suppression); local shortcuts in `Lyte/LyteInputCapture.swift` |
 | Pairing PIN | `LyteWire` `PairingPin.normalize` (exactly six ASCII digits) |
+| Pairing link, key fingerprint | `LyteWire` `PairingLink`, `KeyFingerprint` |
+| When a host may pair | `HostWire/PairingWindow.swift` |
 | Sans-IO law | `Common/Tests/LyteTestKitTests/SansIOArchitectureTests.swift` |
 
 ## Hot paths

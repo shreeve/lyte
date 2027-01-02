@@ -62,13 +62,16 @@ public struct HandshakeExhausted: Error, Equatable, Sendable,
     }
 
     /// The same end while pairing. A host drops a message 1 it cannot
-    /// decrypt, so a mistyped host key looks like silence too.
+    /// decrypt, one from a client it does not admit, and every one while
+    /// another client is connected, so silence has several readings.
     public var pairingMessage: String {
         lastRejection == nil
-            ? "No answer from \(host):\(port). Check that the host is running "
-                + "with --pair and that the host key matches the one it printed."
-            : "Something answered at \(host):\(port), but not with this host "
-                + "key. Check the key against the one the host printed."
+            ? "No answer from \(host):\(port). Check that the host is on and "
+                + "that no other computer is connected to it, then run "
+                + "lyte-host pair there for a new link."
+            : "Something answered at \(host):\(port), but it isn't the host "
+                + "this link or key belongs to. Run lyte-host pair on the host "
+                + "for a new link."
     }
 
     public var description: String {

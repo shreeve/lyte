@@ -163,6 +163,8 @@ absolute paths; the installer writes the resolved paths into the unit).
 | Knobs (`LYTE_HOST_ARGS` only) | `/etc/lyte/host.conf` (root, 0644; edit with `sudoedit`) |
 | Identity | `~/.config/lyte/noise_static.key`, `~/.config/lyte/paired_clients` (0600, directory 0700) |
 | Executable the unit runs | `/usr/local/lib/lyte/lyte-host` → `versions/<sha256-12>/lyte-host` (root) |
+| The `lyte-host` command | `/usr/local/bin/lyte-host` → the executable above |
+| Pairing control socket | `/run/user/<uid>/lyte/control.sock` (0600, directory 0700), while the service runs |
 | Deploy bookkeeping | `/usr/local/lib/lyte/previous` |
 | Legal payload | `/usr/local/share/doc/lyte/` |
 | Audio crash ledger | `~/.local/state/lyte/audio_default_sink.prev` |
@@ -192,7 +194,9 @@ every write goes through `sudo`. It never rewrites a version in place, and
 redeploying the active binary is a no-op. The newest five versions
 (`--keep N`) plus the active and previous ones are kept. `--restart` runs
 `sudo systemctl restart lyte-host`; without it the running process keeps
-its open executable until the next restart.
+its open executable until the next restart. It also links
+`/usr/local/bin/lyte-host` to the active binary, unless something else has
+that name.
 
 Verify a restart:
 
@@ -209,43 +213,64 @@ lifecycle lines are in `sudo journalctl -u lyte-host`.
 
 ## Pairing a client
 
-These steps are for the operator of an installed host on a trusted network.
-They interrupt the service and change pairing state. Agents must follow
-[the standing rig rules](../AGENTS.md#safety) on pup. Pairing needs a
-one-session host that prints the PIN. Keep the PIN private.
+On the host, in any terminal (SSH included), as the user the service runs
+as:
 
 ```sh
-sudo systemctl stop lyte-host
-bin="$(readlink -f /usr/local/lib/lyte/lyte-host)"
-sudo setcap cap_sys_admin+ep "$bin"        # hand-run only; the unit grants it ambiently
-"$bin" --wire-listen 41151 --pair          # prints the PIN; enter it on the client
-sudo setcap -r "$bin"
-sudo systemctl start lyte-host
+lyte-host pair
 ```
 
-Pairing without a person at the client: run the `--pair` host in the
-background (`nohup … </dev/null > ~/lyte-pair.log 2>&1 &` — without the
-stdin redirect the ssh session never returns), read the PIN from its log,
-then pair from the Mac with the signed CLI (`Scripts/build-cli.sh`), which
-writes the same pinned-host store and Keychain identity the app uses:
+It shows a QR code, a link, and a six-digit PIN, and counts down. On the
+other computer, open the link, or paste it into Lyte's connection window,
+and choose **Pair**. Or hand it to the signed CLI
+(`Scripts/build-cli.sh`), which uses the app's pinned hosts and Keychain
+identity:
 
 ```sh
-.build/debug/lyte-cli wire-pair <address> --port 41151 --pin - --host-key <host key>   # PIN on stdin
+lyte-cli wire-pair 'lyte://pair?…'     # or: lyte-cli wire-pair -   and paste the link
 ```
 
-The client sends a `shuttingDown` teardown as soon as the PIN exchange
-completes, and the `--pair` host exits on it. Afterwards remove the
-capability and start the service as above.
+- The service keeps running: nothing is stopped or restarted, and no
+  second host runs.
+- The link and the PIN work once, for five minutes, for three tries in
+  all. Ctrl-C, a closed terminal, or a dropped SSH session ends them at
+  once. Keep them private: until it is used, whoever has the link can pair.
+- The command says which key paired, by its fingerprint. Lyte shows the
+  same fingerprint.
+- A computer that is already streaming is never interrupted. The command
+  says so, and the new one can connect when that session ends.
+- The link holds this computer's IPv4 address: the advertised interface's,
+  else a wired one before Wi-Fi before the rest. `--address 10.0.0.5` names
+  another.
+- Without a UTF-8 terminal 45 columns wide, the link and PIN appear
+  without the QR code.
 
-**Enforce pairing separately.** Pairing records keys. The default service
-still admits unpaired clients that know the host public key. Once at least
-one client is paired, the operator can add `--require-paired` to the existing
-`LYTE_HOST_ARGS` in `/etc/lyte/host.conf` and restart the service. An empty
-keystore or combining that flag with `--pair` prevents startup. Verify the
-paired client reconnects before relying on remote access. A fresh browser
-dial lacks a persistent pairing ([viewer limits](BROWSER.md#viewer)).
-The reference setup currently relies on a trusted LAN. See
-[deferred work](../TODO.md#security-and-pairing).
+Installed Lyte opens `lyte://` links. A development build does not claim
+them, because it shares the installed app's identity and a click could
+start the wrong copy; paste the link there instead.
+
+**How the command reaches the service.** The host listens on
+`$XDG_RUNTIME_DIR/lyte/control.sock` (`/run/user/<uid>/lyte/`; socket 0600,
+directory 0700) and answers only its own user. The login makes that
+runtime directory, so on a host where nobody is logged in the socket
+appears at the next login; `loginctl enable-linger USER` keeps it. The
+service runs the same with or without the socket, and `host.log` says
+which (`pairing: lyte-host pair can reach this host`). The link and the PIN
+are never logged.
+
+**Require pairing.** Pairing records keys. The default service still admits
+unpaired clients that know the host public key. To restrict it, add
+`--require-paired` to `LYTE_HOST_ARGS` in `/etc/lyte/host.conf` and restart
+the service, before or after the first pairing. An unpaired client is then
+ignored, except while `lyte-host pair` waits: it may connect for up to 20
+seconds to pair, and gets no screen, sound, input, clipboard, or files
+until it has. Verify that a paired client reconnects before relying on
+remote access. A fresh browser dial lacks a persistent pairing
+([viewer limits](BROWSER.md#viewer)). The reference setup currently relies
+on a trusted LAN. See [deferred work](../TODO.md#security-and-pairing).
+
+Pairing changes trust: agents follow
+[the standing rig rules](../AGENTS.md#safety) on pup.
 
 ## Safety
 
@@ -304,7 +329,7 @@ copied from `~/.config/lyte-host/` once (0600, verified byte-for-byte).
 |---|---|---|
 | `~/.config/lyte-host/{noise_static.key,paired_clients}` | pre-XDG identity, kept as a read-only backup | owner's decision; the pup gate verifies it unchanged while present and tolerates its absence |
 | `/etc/lyte/lyte-host.conf` | pre-XDG knob file | owner may remove this legacy file only. Keep the current `/etc/lyte/host.conf` and its directory. |
-| `/usr/local/bin/lyte-host` | pre-XDG installed binary | `sudo rm /usr/local/bin/lyte-host` |
+| `/usr/local/bin/lyte-host`, a file and not a link | pre-XDG installed binary; it hides the `lyte-host` command | `sudo rm /usr/local/bin/lyte-host` |
 | `/tmp/lyte-host-session.log` | pre-XDG log (world-readable) | `rm -f /tmp/lyte-host-session.log` |
 | `~/.config/lyte-host/portal_token` | portal-era state, unused since the portal was removed | owner's decision |
 

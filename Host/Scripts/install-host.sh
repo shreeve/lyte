@@ -8,6 +8,7 @@
 #
 #   /usr/local/lib/lyte/versions/<id>/lyte-host  the binary (deploy-host.sh)
 #   /usr/local/lib/lyte/lyte-host                symlink the unit executes
+#   /usr/local/bin/lyte-host                     symlink to it, for lyte-host pair
 #   /usr/local/share/doc/lyte/                   legal payload
 #   /etc/lyte/host.conf                          seeded once, operator-owned
 #   ~/.config/lyte/                              identity (the seat user's)

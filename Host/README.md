@@ -48,7 +48,7 @@ the safety rules in [docs/OPERATIONS.md](../docs/OPERATIONS.md#safety).
 ffprobe /tmp/lyte-host.hevc                        # hevc, the panel's resolution
 ffmpeg -v error -i /tmp/lyte-host.hevc -f null -   # decodes without errors
 
-# A session host on a fresh test port. Without --seconds or --pair a
+# A session host on a fresh test port. Without --seconds a
 # listening host is the service: it serves sessions in turn in one process.
 ./.build/release/lyte-host --wire-listen 41000 --no-advertise
 ./.build/release/lyte-host --wire-listen 41000 --no-advertise --seconds 330
@@ -61,9 +61,7 @@ ffmpeg -v error -i /tmp/lyte-host.hevc -f null -   # decodes without errors
 ```
 
 Session flags need `--wire-listen` (without it they are refused):
-`--pair` (mint a PIN, pair one client over CPace, pin its static in
-`paired_clients`; three wrong guesses burn the PIN), `--require-paired`
-(admit only paired clients), `--wire-rate-mbps N` (the rate ceiling the
+`--require-paired` (admit only paired clients), `--wire-rate-mbps N` (the rate ceiling the
 estimator moves inside, default 50), `--input auto|uinput|off`,
 `--no-audio`, `--audio-bitrate-kbps N`, `--host-audio audible|muted`,
 `--clipboard` (UTF-8 text both ways) or `--clipboard=images` (text and
@@ -75,6 +73,9 @@ retry-cookie demand on and off, default 20 and 5). Clipboard and file
 capabilities are declared only when their leaf comes up. Either mode takes
 `--drm-device PATH` (the card to capture; by default the first card whose
 primary plane scans out, and the render node is that GPU's own).
+`lyte-host pair` pairs a client with the host already running as this user
+([pairing](../docs/OPERATIONS.md#pairing-a-client)); one host per user
+serves it, the first to start.
 `lyte-host --help` prints the flag summary. The host self-checks that its first encoded packet starts with
 VPS/SPS/PPS and an IDR.
 

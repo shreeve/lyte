@@ -198,6 +198,37 @@ final class HandshakeAcceptorTests: XCTestCase {
             .handshakeFailed("client static not in the paired set"))
     }
 
+    /// Open to pairing, the listener answers a stranger and says so; once
+    /// paired, or once closed again, each client is what it is.
+    func testAStrangerIsAdmittedOnlyWhileTheHostIsOpenToPairing() throws {
+        let paired = NoiseKeyPair.generate(), stranger = NoiseKeyPair.generate()
+        var acceptor = acceptor(allowed: [paired.publicKey])
+        var now: UInt64 = 0
+        func isStranger(_ keys: NoiseKeyPair) throws -> Bool? {
+            now += 1_000_000_000
+            return authenticated(acceptor.accept(
+                try dial(staticKeys: keys).datagram[...],
+                from: Self.client, now: now))?.isStranger
+        }
+        acceptor.admitsStrangers = true
+        XCTAssertEqual(try isStranger(stranger), true)
+        XCTAssertEqual(try isStranger(paired), false)
+        acceptor.admitsStrangers = false
+        XCTAssertNil(try isStranger(stranger))
+        acceptor.pair(stranger.publicKey)
+        XCTAssertEqual(try isStranger(stranger), false)
+    }
+
+    /// A host that asks for no pairing has no strangers, and pairing one
+    /// client does not start turning others away.
+    func testAnOpenHostStaysOpenAfterPairing() throws {
+        var acceptor = acceptor()
+        acceptor.pair(NoiseKeyPair.generate().publicKey)
+        XCTAssertEqual(authenticated(acceptor.accept(
+            try dial().datagram[...], from: Self.client, now: 0))?.isStranger,
+            false)
+    }
+
     /// The listener remembers what it answered: that message 1 again —
     /// replayed, or a stale retransmit re-enveloped after its session
     /// ended — is refused before the gate or Noise reads it.

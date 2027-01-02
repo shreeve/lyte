@@ -6,6 +6,17 @@ Sparkle shows in the update window (docs/RELEASING.md).
 
 ## Unreleased
 
+- **Pairing takes one command and one click.** On the Linux host, run
+  `lyte-host pair`, even over SSH. It shows a link, a QR code, and a PIN.
+  Open the link on your Mac, or paste it into Lyte, and choose Pair. The
+  host keeps running, so nobody is cut off, and the link works once, for
+  five minutes. The old `--pair` option is gone.
+
+- **A host that requires pairing can pair new computers.** With
+  `--require-paired`, an unpaired computer may connect only to pair, only
+  while `lyte-host pair` is waiting, and sees nothing until it has. The
+  option also works before the first computer is paired.
+
 - **A new icon.** A beam of light comes down, turns the corner, and widens
   toward you, making an L. The menu bar wears the same mark.
 

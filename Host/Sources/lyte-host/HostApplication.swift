@@ -37,10 +37,8 @@ struct Options {
     /// Advertise `_lyte._udp` via Avahi while listening; Avahi being
     /// unavailable degrades to manual host:port, never a failure.
     var advertise = true
-    /// Mint and print a PIN and run the CPace responder over the reliable
-    /// CTRL stream; on success the client's static is pinned.
-    var pair = false
-    /// Only statics already in paired_clients may complete the handshake.
+    /// Only clients in paired_clients are served; another may connect only
+    /// to pair, while `lyte-host pair` waits for it.
     var requirePaired = false
     /// auto and uinput both mean kernel uinput; off disables input.
     var input: InputBackendChoice = .auto
@@ -77,9 +75,10 @@ struct Options {
     static let usage = """
         usage: lyte-host --wire-listen PORT [--seconds N] [session flags]
                lyte-host [--out PATH] [--seconds N] [--chroma 420|444]
+               lyte-host pair [--address IPV4]
                lyte-host sniff --port PORT [--seconds N] [--count N]
           --wire-listen PORT      serve Lyte-UDP sessions on PORT; without
-                                  --seconds or --pair, in turn (the service)
+                                  --seconds, in turn (the service)
           --seconds N             one session, or the file leg, of N s
           --drm-device PATH       the card to capture (default: the one
                                   scanning out)
@@ -89,7 +88,6 @@ struct Options {
           --wire-rate-mbps N      rate ceiling (default 50)
           --no-advertise          no Avahi _lyte._udp record
           --advertise-interface IFACE
-          --pair                  mint a PIN and pair one client
           --require-paired        admit only paired clients
           --cookie-enter N        msg1/s that demands retry cookies (20)
           --cookie-exit N         msg1/s that clears the demand (5)
@@ -138,8 +136,6 @@ struct Options {
                 opts.advertiseInterface = try cursor.value(flag, "a name") {
                     $0.isEmpty ? nil : $0
                 }
-            case "--pair":
-                opts.pair = true
             case "--require-paired":
                 opts.requirePaired = true
             case "--input":
@@ -228,8 +224,12 @@ struct Options {
 
 // MARK: - Pairing surface
 
-/// `.paired` is the keystore write; everything else is a console line.
-func handlePairingEvent(_ event: PairingResponderService.Event) {
+/// `.paired` is the keystore write, which `desk` then tells the person
+/// waiting at `lyte-host pair`; everything else is a log line. No line
+/// carries the PIN or the link.
+func handlePairingEvent(
+    _ event: PairingResponderService.Event, desk: PairingDesk
+) {
     switch event {
     case .attemptOpened(let attempt, let of):
         print("pairing: attempt \(attempt)/\(of) — share B sent")
@@ -250,7 +250,9 @@ func handlePairingEvent(_ event: PairingResponderService.Event) {
                 print(
                     "pairing: PAIRED — client static \(hex) was already pinned")
             }
+            desk.noteStored(clientStaticPublicKey: key, saved: true)
         } catch {
+            desk.noteStored(clientStaticPublicKey: key, saved: false)
             // Only persistence failed: loud, not fatal to the session.
             print("""
                 pairing: PAIRED but the keystore write FAILED \
@@ -271,8 +273,8 @@ func handlePairingEvent(_ event: PairingResponderService.Event) {
         print("pairing: attempt inside the 1 s throttle window — dropped")
     case .pinBurned:
         print("""
-            pairing: PIN BURNED — guess budget spent; pairing stays \
-            silent until a rerun of --pair mints a fresh PIN
+            pairing: PIN BURNED — guess budget spent; nothing pairs \
+            until lyte-host pair runs again
             """)
     case .malformed:
         print("pairing: malformed pairing bytes dropped")
@@ -286,7 +288,8 @@ func handlePairingEvent(_ event: PairingResponderService.Event) {
 /// file-drop shell.
 final class SessionHost {
     let opts: Options
-    let pairingService: PairingResponderService?
+    /// Where `lyte-host pair` reaches this process.
+    let pairing: PairingDesk
     let clipboardLeaf: MutterClipboardLeaf?
     let declared: Capabilities
     /// The listening socket and handshake admission, one for the run.
@@ -302,12 +305,6 @@ final class SessionHost {
 
     init(opts: Options, port: UInt16, screen: DirectScreenSource) throws {
         self.opts = opts
-        if opts.pair, opts.requirePaired {
-            throw HostError("""
-                --pair admits a not-yet-paired client; \
-                --require-paired contradicts it
-                """)
-        }
         if !opts.audio, opts.hostAudio == .hostMuted {
             throw HostError("""
                 --host-audio muted routes audio to the wire \
@@ -322,34 +319,23 @@ final class SessionHost {
         let allowed: [[UInt8]]?
         if opts.requirePaired {
             let store = try PairedClients.load(paths: paths)
-            guard !store.entries.isEmpty else {
-                throw HostError("""
-                    --require-paired with an empty keystore would lock every \
-                    client out — run --pair once first
-                    """)
-            }
             allowed = store.publicKeys
             print("""
                 pairing: enforcing \(store.entries.count) paired \
                 client static(s) from \(try PairedClients.path(paths: paths))
                 """)
+            if store.entries.isEmpty {
+                print("pairing: nobody can connect until lyte-host pair pairs one")
+            }
         } else {
             allowed = nil
         }
-        if opts.pair {
-            var rng = SystemRandomNumberGenerator()
-            let pin = PairingResponderService.mintPin(using: &rng)
-            pairingService = PairingResponderService(
-                pin: Array(pin.utf8),
-                hostStaticPublicKey: keys.publicKey
-            )
-            print("""
-                pairing: PIN \(pin) — enter it on the client (3 wrong guesses \
-                burn it; rerun --pair for a fresh one)
-                """)
-        } else {
-            pairingService = nil
-        }
+        pairing = PairingDesk(
+            directory: paths.runtimeDirectory, port: port,
+            hostStaticPublicKey: keys.publicKey,
+            interface: opts.advertiseInterface.isEmpty
+                ? nil : opts.advertiseInterface,
+            log: { print($0) })
 
         // Restore a default sink a killed previous run stranded, and arm
         // the SIGINT/SIGTERM flag so an interrupted run still restores.
@@ -486,6 +472,7 @@ final class SessionHost {
     func serviceOrgans() {
         clipboardLeaf?.service()
         advertiser?.service()
+        pairing.service(now: SystemMonotonicClock.nowNanoseconds)
     }
 
     /// Destroys the input devices (releasing anything held) and closes
@@ -533,7 +520,6 @@ static func run(arguments: [String]) throws {
     defer { host.stop() }
     var loop = HostServiceLoop(posture: HostServiceLoop.posture(
         secondsGiven: opts.secondsGiven,
-        pairing: opts.pair,
         seconds: opts.seconds))
     if loop.posture == .service {
         print("service: serving sessions in turn")
@@ -592,8 +578,8 @@ static func serveSession(
         listener: host.listener,
         rateBitsPerSecond: Int(opts.wireRateMbps * 1_000_000),
         capabilities: host.declared,
-        pairing: host.pairingService,
-        onPairingEvent: handlePairingEvent
+        pairing: host.pairing,
+        onPairingEvent: { handlePairingEvent($0, desk: host.pairing) }
     )
     defer { w.release() }
     w.inputInjector = host.injector
@@ -616,6 +602,8 @@ static func serveSession(
             end: .terminatedBeforeHandshake,
             leg: .init(frames: 0, firstPacketStartsStream: false))
     }
+    host.pairing.noteOccupied(true)
+    defer { host.pairing.noteOccupied(false) }
     print("session: up — pacer ceiling \(opts.wireRateMbps) Mbps")
 
     // The estimator's ceiling reaches the encoder as rate directives.
@@ -743,15 +731,6 @@ static func serveSession(
     printSessionBooks(
         wire: w, leg: leg, audio: finalAudio, host: host,
         bulkShell: bulkShell)
-    if let pairing = host.pairingService {
-        if let key = pairing.pairedClientStaticPublicKey {
-            print("pairing: result — PAIRED, client \(Hex.string(key))")
-        } else if pairing.isBurned {
-            print("pairing: result — PIN burned, nothing pinned")
-        } else {
-            print("pairing: result — no client paired this run")
-        }
-    }
     return ServedSession(end: leg.end, leg: evidence)
 }
 
@@ -1021,6 +1000,8 @@ extension HostApplication {
         do {
             if arguments.count > 1, arguments[1] == "sniff" {
                 try sniff(Array(arguments.dropFirst(2)))
+            } else if arguments.count > 1, arguments[1] == "pair" {
+                exit(try pair(Array(arguments.dropFirst(2))))
             } else {
                 try run(arguments: arguments)
             }

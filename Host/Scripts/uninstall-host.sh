@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove what install-host.sh and deploy-host.sh own: the unit, the
 # root-owned /usr/local/lib/lyte (every deployed version and the active
-# link) and the legal payload, plus a pre-root-owned install's
+# link), the /usr/local/bin/lyte-host link to it and the legal payload, plus a pre-root-owned install's
 # ~/.local/bin/lyte-host link and ~/.local/share/lyte versions.
 # /etc/lyte/host.conf and the logs survive unless --purge. Identity
 # (noise_static.key, paired_clients — new and pre-XDG locations alike) is
@@ -32,6 +32,7 @@ config_dir="$(xdg_home "${XDG_CONFIG_HOME:-}" "$home/.config")/lyte"
 state_dir="$(xdg_home "${XDG_STATE_HOME:-}" "$home/.local/state")/lyte"
 legacy_data_dir="$(xdg_home "${XDG_DATA_HOME:-}" "$home/.local/share")/lyte"
 unit="$install_root/etc/systemd/system/lyte-host.service"
+command_link="$install_root/usr/local/bin/lyte-host"
 legacy_link="$home/.local/bin/lyte-host"
 
 # remove_tree [as_root] PATH
@@ -57,6 +58,10 @@ else
     ok "no unit installed — nothing to stop"
 fi
 
+if [[ -L "$command_link" \
+    && "$(readlink "$command_link")" == "$lib_dir/lyte-host" ]]; then
+    as_root rm -f -- "$command_link"
+fi
 remove_tree as_root "$lib_dir"
 remove_tree as_root "$doc_dir"
 ok "removed $lib_path (every deployed version) and the legal payload"

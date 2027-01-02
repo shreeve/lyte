@@ -44,12 +44,10 @@ final class HostOptionsTests: XCTestCase {
         XCTAssertEqual(opts.advertiseInterface, "wlp0s20f3")
         XCTAssertTrue(opts.advertise)
         XCTAssertFalse(opts.acceptFiles)
-        XCTAssertFalse(opts.pair)
         XCTAssertFalse(opts.requirePaired)
         XCTAssertNil(opts.drmDevice)
         XCTAssertEqual(HostServiceLoop.posture(
-            secondsGiven: opts.secondsGiven, pairing: opts.pair,
-            seconds: opts.seconds), .service)
+            secondsGiven: opts.secondsGiven, seconds: opts.seconds), .service)
     }
 
     func testTheCapturedCardCanBeNamed() throws {
@@ -91,7 +89,7 @@ final class HostOptionsTests: XCTestCase {
     /// be silently ignored while the run captures to a file.
     func testSessionFlagsNeedAListener() {
         for flags in [
-            ["--pair"], ["--require-paired"], ["--clipboard"],
+            ["--require-paired"], ["--clipboard"],
             ["--clipboard=images"], ["--accept-files"],
             ["--accept-files=/srv/drop"], ["--host-audio", "muted"],
             ["--cookie-enter", "30"], ["--no-audio"], ["--input", "off"],
