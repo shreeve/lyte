@@ -4,7 +4,7 @@ User-visible changes to the Lyte macOS app and the Linux host, newest
 first. Each release's section is its GitHub release notes and the notes
 Sparkle shows in the update window (docs/RELEASING.md).
 
-## Unreleased
+## 0.7.4 — 2027-01-02
 
 - **A Linux host does less when nothing is happening.** While connected, it
   woke about a thousand times a second to look for work, checked a still
