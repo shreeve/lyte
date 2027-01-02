@@ -72,7 +72,7 @@ live state: [HANDOFF.md](HANDOFF.md).
 
 ## Client
 
-- **Try a real helper update (before the next release).** #274 registers a
+- **Try a real helper update (before a release whose helper changed).** #274 registers a
   replaced helper on the first launch, and only its tests have shown it.
   The app replaces the helper only when its code hash differs, so the trial
   needs a local build whose `lyte-helperd` changed, signed with the release
