@@ -280,7 +280,9 @@ targets += [
             "HostIO",
             "HostSession",
             "HostWire",
+            .product(name: "LyteIO", package: "Common"),
             .product(name: "LyteWire", package: "Wire"),
+            .product(name: "LyteWireTestKit", package: "Wire"),
         ]
     ),
 ]
