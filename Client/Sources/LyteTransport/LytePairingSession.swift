@@ -16,7 +16,7 @@ public enum LytePairing {
     public struct Config: Sendable {
         public var hostAddress: String
         public var hostPort: UInt16
-        /// The host's 32-byte Noise static, dialed trust-on-first-use.
+        /// The host's 32-byte Noise static. Only its holder can answer.
         public var hostStaticPublicKey: [UInt8]
         /// The PIN shown on the host's console, as typed.
         public var pin: String
@@ -56,8 +56,8 @@ public enum LytePairing {
         case hostRejected(PairingRejectReason)
         /// The host's share was cryptographically invalid.
         case invalidShare
-        /// No verdict inside the deadline — wrong port, dead host, or a
-        /// burned PIN's deliberate wire silence.
+        /// No verdict inside the deadline: a host that is not pairing, or
+        /// whose PIN is spent or expired, is silent by design.
         case timedOut
         /// The stack failed before pairing could speak.
         case failed(String)

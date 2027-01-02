@@ -8,6 +8,19 @@ struct ConnectionWindow: View {
     var autoconnect: String?
     @State private var model = ConnectionModel()
     @State private var didAutoconnect = false
+    @State private var pairingTarget: PairingTarget?
+    @State private var openedLink: String?
+
+    /// A pairing link opened from elsewhere never interrupts a stream, a
+    /// connect or another pairing: only a window at rest takes one, and
+    /// with none at rest the system opens a new window for it.
+    private var takesLinks: Bool {
+        guard pairingTarget == nil, openedLink == nil else { return false }
+        switch model.phase {
+        case .pickHost, .failed: return true
+        case .connecting, .streaming: return false
+        }
+    }
 
     init(autoconnect: String? = nil) {
         self.autoconnect = autoconnect
@@ -17,7 +30,9 @@ struct ConnectionWindow: View {
         Group {
             switch model.phase {
             case .pickHost, .connecting, .failed:
-                ConnectView(model: model)
+                ConnectView(
+                    model: model, pairingTarget: $pairingTarget,
+                    openedLink: $openedLink)
             case .streaming:
                 StreamContainer(model: model)
                     .task {
@@ -26,6 +41,10 @@ struct ConnectionWindow: View {
             }
         }
         .navigationTitle(model.windowTitle)
+        .onOpenURL { openedLink = $0.absoluteString }
+        .handlesExternalEvents(
+            preferring: takesLinks ? ["*"] : [],
+            allowing: takesLinks ? ["*"] : [])
         .focusedSceneValue(\.connection, model)
         .frame(minWidth: 480, minHeight: 320)
         .overlay(alignment: .topLeading) {

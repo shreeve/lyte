@@ -1,4 +1,5 @@
 import Foundation
+import LyteWire
 
 extension LytePairing.Outcome {
     /// What an operator should read when the run did not pair; nil for
@@ -8,17 +9,31 @@ extension LytePairing.Outcome {
         case .paired:
             return nil
         case .pinMismatch:
-            return "Wrong PIN — the host disagreed with this entry. Three wrong "
-                + "guesses burn the PIN; restart pairing on the host for a fresh one."
+            return "The host has a different PIN. Use the newest link or PIN "
+                + "from lyte-host pair. After three wrong tries, run it again."
         case .hostRejected(let reason):
             return "The host rejected the pairing (\(reason))."
         case .invalidShare:
             return "The host's cryptographic share was invalid."
         case .timedOut:
-            return "No answer — is the host running with --pair? "
-                + "(A burned PIN also answers nothing.)"
+            return "The host isn't pairing right now. The link or PIN may have "
+                + "expired or been used. Run lyte-host pair on the host for a "
+                + "new one."
         case .failed(let message):
             return message
+        }
+    }
+}
+
+extension PairingLink.Problem {
+    /// Why a link was refused, for the app and `lyte-cli wire-pair`.
+    public var message: String {
+        switch self {
+        case .notAPairingLink:
+            "That isn't a Lyte pairing link. One starts with lyte://pair."
+        case .damaged:
+            "That pairing link is incomplete or damaged. Copy the whole link "
+                + "again, or run lyte-host pair on the host for a new one."
         }
     }
 }

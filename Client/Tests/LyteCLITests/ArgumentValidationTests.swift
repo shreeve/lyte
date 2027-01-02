@@ -1,5 +1,6 @@
 import ArgumentParser
 import LyteCore
+import LyteWire
 import XCTest
 @testable import lyte_cli
 
@@ -19,6 +20,32 @@ final class ArgumentValidationTests: XCTestCase {
         XCTAssertThrowsError(try WirePair.resolvedPin("-", readLine: { nil }))
         XCTAssertThrowsError(try WirePair.resolvedPin("-", readLine: { "12ab56" }))
         XCTAssertThrowsError(try WirePair.parse(["pup", "--pin", "12"]))
+    }
+
+    /// A pairing link is the whole target, so nothing may contradict it,
+    /// and `-` keeps it out of `ps` as it does a PIN.
+    func testAPairingLinkIsTheWholeTarget() throws {
+        let link = try XCTUnwrap(PairingLink(
+            address: "10.0.0.5", port: 41_151,
+            hostStaticPublicKey: [UInt8](repeating: 9, count: 32),
+            pin: "042917"))
+        XCTAssertNoThrow(try WirePair.parse([link.text]))
+        XCTAssertNoThrow(try WirePair.parse(["-"]))
+        XCTAssertEqual(
+            try WirePair.resolvedLink("-", readLine: { link.text }), link)
+        XCTAssertEqual(
+            try WirePair.resolvedLink(link.text, readLine: {
+                XCTFail("an argued link never reads standard input")
+                return nil
+            }),
+            link)
+        for extra in [["--pin", "042917"], ["--port", "41151"],
+                      ["--host-key", String(repeating: "09", count: 32)]] {
+            XCTAssertThrowsError(try WirePair.parse([link.text] + extra), "\(extra)")
+        }
+        XCTAssertThrowsError(try WirePair.parse([String(link.text.dropLast())]))
+        XCTAssertThrowsError(try WirePair.parse(["pup"]), "a name needs a PIN")
+        XCTAssertThrowsError(try WirePair.resolvedLink("-", readLine: { nil }))
     }
 
     /// wire-view prints a book's non-zero scalars, nested books by path,

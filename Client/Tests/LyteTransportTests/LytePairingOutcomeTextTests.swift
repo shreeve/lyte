@@ -40,20 +40,30 @@ final class LytePairingOutcomeTextTests: XCTestCase {
                 + "pair with it again.")
     }
 
-    /// A host that cannot read message 1 says nothing, so silence while
-    /// pairing is a stopped host or a wrong key; the sheet names both.
+    /// Silence while pairing is a stopped host, a busy one, or a link that
+    /// has run out; the sheet says what to check and how to start over.
     func testAnUnansweredPairingNamesWhatToCheck() {
         let silent = HandshakeExhausted(
             host: "10.0.0.249", port: 41_151, counters: .init())
         XCTAssertEqual(silent.pairingMessage,
-            "No answer from 10.0.0.249:41151. Check that the host is running "
-                + "with --pair and that the host key matches the one it printed.")
+            "No answer from 10.0.0.249:41151. Check that the host is on and "
+                + "that no other computer is connected to it, then run "
+                + "lyte-host pair there for a new link.")
         let rejected = HandshakeExhausted(
             host: "10.0.0.249", port: 41_151, counters: .init(),
             lastRejection: "authenticationFailed")
         XCTAssertEqual(rejected.pairingMessage,
-            "Something answered at 10.0.0.249:41151, but not with this host "
-                + "key. Check the key against the one the host printed.")
+            "Something answered at 10.0.0.249:41151, but it isn't the host "
+                + "this link or key belongs to. Run lyte-host pair on the host "
+                + "for a new link.")
+    }
+
+    /// An expired link's host stays silent, so the words for silence name
+    /// the link and the one command that makes another.
+    func testAnExpiredLinkReadsAsOne() throws {
+        let text = try XCTUnwrap(LytePairing.Outcome.timedOut.failureMessage)
+        XCTAssertTrue(text.contains("expired"), text)
+        XCTAssertTrue(text.contains("lyte-host pair"), text)
     }
 
     func testPinPairedStampsAndReportsFreshness() throws {

@@ -29,6 +29,16 @@ elif (( diagnostic_build )); then
     fail "a diagnostic app lacks LyteDiagnosticEntryPoints"
 fi
 
+# A release opens lyte:// links; no other bundle claims the scheme, which
+# could make a clicked link launch a development copy.
+scheme="$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw \
+    -o - "$plist" 2>/dev/null || true)"
+if [[ -n "${LYTE_RELEASE_VERSION:-}" ]] && (( ! diagnostic_build )); then
+    [[ "$scheme" == lyte ]] || fail "a release app does not open lyte:// links"
+else
+    [[ -z "$scheme" ]] || fail "a development app claims $scheme:// links"
+fi
+
 assert_hash() {
     local resource="$1"
     local expected="$2"
