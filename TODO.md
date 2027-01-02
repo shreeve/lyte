@@ -43,6 +43,12 @@ live state: [HANDOFF.md](HANDOFF.md).
 - **VAAPI `MaxFrameSize`.** The HRD buffer is bounded by the protectable
   ceiling; `VAEncMiscParameterTypeMaxFrameSize` can trigger multi-pass
   encodes and is unproven on iHD. Tune live.
+- **The original default sink can be Lyte's own.** Muting the host records
+  the default sink to restore, and on pup that record names
+  `lyte-audio-sink` itself, so a restore brings back no real output and
+  leaves the choice to WirePlumber. Never record Lyte's own sink as the
+  original. Reproduce it first: a mute that starts while it is the default.
+
 - **One session lock.** `SessionWire` guards `Session` and the outbox with
   one priority-inheriting lock. Direction: a single-owner sender thread
   that alone touches `Session`, with capture, audio and shell work posted

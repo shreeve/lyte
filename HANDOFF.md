@@ -1,11 +1,11 @@
 # Lyte handoff
 
-Reference snapshot, 2027-01-01. Start on `main`. Read [AGENTS.md](AGENTS.md),
+Reference snapshot, 2027-01-02. Start on `main`. Read [AGENTS.md](AGENTS.md),
 then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 ## Release and checks
 
-- Latest published Mac app is **0.7.3** ([changes](CHANGELOG.md)). The owner
+- Latest published Mac app is **0.7.4** ([changes](CHANGELOG.md)). The owner
   publishes releases with the script Lyte shares with the owner's other Mac
   apps ([release guide](docs/RELEASING.md)). A push to `main` that changes
   `website/dist` deploys the [website](website/README.md).
@@ -19,7 +19,7 @@ then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 - `ssh pup` reaches the Wi-Fi host at `10.0.0.249`. Avahi uses IPv4.
   `lyte-host.service` listens on UDP 41151. The installed link points to
-  `/usr/local/lib/lyte/versions/ab1ff3579757/lyte-host` (#277). Keep the
+  `/usr/local/lib/lyte/versions/6c1b66853367/lyte-host` (#278). Keep the
   service, `/etc/lyte/host.conf` and identity untouched. See [operations](docs/OPERATIONS.md).
 - Janus 1.19.0 runs as user service `janus.service`. The site in
   `~/.config/janus/sites/lyte.caddy` serves `~/lyte-www` at `https://lyte.local/`
@@ -29,7 +29,7 @@ then the [catalog](docs/README.md). [Testing](docs/TESTING.md) lists the gates.
 
 ## Next work
 
-1. Watch live sessions on #275, #276, and #277, then prove the [rate control](TODO.md#host). Move pup to
+1. Watch live sessions on #275 to #278, then prove the [rate control](TODO.md#host). Move pup to
    Ethernet once it is plugged in. The matching Mac build is `.build/Lyte.app`. Keep [pup's location service off](docs/OPERATIONS.md#pups-location-service-stays-off).
 2. [Browser](TODO.md#browser). Start with an isolated reconnect test for
    the viewer. Cover fresh identity and paired-only admission before
