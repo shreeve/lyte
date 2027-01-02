@@ -52,17 +52,22 @@ live state: [HANDOFF.md](HANDOFF.md).
   one priority-inheriting lock. Direction: a single-owner sender thread
   that alone touches `Session`, with capture, audio and shell work posted
   through mailboxes.
-- **Simplify the rate control, then prove it.** `RateEstimator` has grown
-  about forty constants and several rules that exist to doubt its own
-  signals. With loss, late shards and the delay floor measured correctly,
-  many overlap. Simplify it one rule at a time under `PathRateGateTests`,
-  cut harder when loss is far beyond what FEC repairs (at 20% the descent
-  to the floor takes about 15 s), recover sooner from a squeeze with jitter,
-  then prove of the simpler version in `lean/`, under stated assumptions
-  about the network: the rate climbs back within a bounded time when delay
-  is flat and repair is coping; a standing queue cuts it within a bounded
-  time; jitter within a stated bound never cuts it; and it stays between
-  the floor and the ceiling.
+- **Prove the rate control.** `RateEstimator` is down to one verdict on
+  loss, one clock for a standing queue, and one memory of the rate before a
+  fall. Prove of it in `lean/`, under stated assumptions about the network:
+  the rate climbs back within a bounded time when delay is flat and repair
+  is coping; a standing queue cuts it within a bounded time; jitter and
+  clumps within a stated bound never cut it; and it stays between the floor
+  and the ceiling.
+- **Clumps with heavy jitter.** With 20 ms of jitter on top of an access
+  point's 8 ms clumps, a fast link still falls about ten times in 30 s and a
+  20 Mbps link still settles near 33 (`PathRateGateTests`, the two "0–20 ms
+  jitter" rows). A report then ends inside most frames, and late shards
+  count as lost. Record one on pup's Wi-Fi before tuning for it.
+- **The encoder follows a recovery late.** After a squeeze the rate is back
+  in about a second, and the encoder 10 to 20 s later: `EncoderVbvPolicy`
+  loosens to the lowest ceiling of a 10 s window that opens with the first
+  step of the climb, then needs a second window to restore.
 - **Repair budget.** The client asks for a lost shard while the frame is
   under 250 ms old, but the host repairs only within about 75 ms of sending
   it, so most asks are refused: 178 of 201 in pup's log from September to

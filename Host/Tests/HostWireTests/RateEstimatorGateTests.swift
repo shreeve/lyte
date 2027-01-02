@@ -165,40 +165,205 @@ final class RateEstimatorGateTests: XCTestCase {
 
     // MARK: - The stretched-train guard
 
-    func testHoleDominatedTrainIsRecusedFromTheHonestVote() {
-        // A radio hole inside a train, in virtual time: 12 shards
-        // sent back-to-back at the 20 Mbps pace; the first five arrive
-        // tight (200 µs apart), a 150 ms radio hole opens, the rest
-        // arrive tight behind it. The span reads ~0.7 Mbps — "honest"
-        // by the pace margin — but the span IS the hole (max gap ≈ 99%
-        // of it). Such a reading must keep its delivery-window role
-        // and lose its vote: no honest sample, one recusal.
+    /// A radio hole inside a train, in virtual time: 12 shards sent
+    /// back-to-back at the 20 Mbps pace, the first five arriving tight, a
+    /// 150 ms hole, the rest tight behind it. The span reads about 0.7 Mbps.
+    /// Four such trains, as one scan makes, cost the rate nothing; and a
+    /// squeeze to 10 Mbps right after them falls to what the squeeze
+    /// measures, never to what the holes did.
+    func testRadioHolesInsideTrainsNeitherCutTheRateNorDeepenAFall() {
         let estimator = makeEstimator()
-        var samples: [FeedbackReport.Dispersion.Sample] = []
-        for i in 0..<12 {
-            let seq = ChannelSeq(rawValue: UInt16(i))
-            estimator.noteSent(
-                channel: .videoActive, seq: seq, bytes: 1_152,
-                now: 10 * Self.ms + UInt64(i) * 500_000
-            )
-            let tight = UInt64(i) * 200
-            let hole: UInt64 = i >= 5 ? 150_000 : 0
-            arrivals.append(
-                Self.clockOffsetMicros + 10_000 + tight + hole)
-            samples.append(FeedbackReport.Dispersion.Sample(
-                channel: .videoActive, seq: seq,
-                arrivalDeltaMicroseconds: 0
-            ))
+        let driver = EstimatorDriver(self, estimator)
+        driver.prime()
+        for _ in 0..<4 {
+            driver.now += 250 * Self.ms
+            driver.clientMicros += 250_000
+            var samples: [FeedbackReport.Dispersion.Sample] = []
+            arrivals.removeAll()
+            for i in 0..<12 {
+                let seq = ChannelSeq(rawValue: UInt16(driver.seq + i))
+                let sentAt = driver.now - 200 * Self.ms + UInt64(i) * 460_000
+                estimator.noteSent(
+                    channel: .videoActive, seq: seq, bytes: 1_152, now: sentAt)
+                arrivals.append(
+                    Self.clockOffsetMicros + sentAt / 1_000 + 10_000
+                        + (i >= 5 ? 150_000 : 0))
+                samples.append(FeedbackReport.Dispersion.Sample(
+                    channel: .videoActive, seq: seq,
+                    arrivalDeltaMicroseconds: 0))
+            }
+            driver.seq += 12
+            XCTAssertNil(estimator.ingest(
+                report(samples: samples, clientMicros: driver.clientMicros),
+                now: driver.now, inRecovery: false).newRateBitsPerSecond)
         }
-        _ = estimator.ingest(
-            report(samples: samples, clientMicros: 200_000),
-            now: 200 * Self.ms, inRecovery: false
-        )
-        XCTAssertEqual(estimator.stats.stretchedTrainsRecused, 1)
-        XCTAssertEqual(estimator.stats.honestSamples, 0,
-                       "a hole reading must not enter the honest median")
-        XCTAssertEqual(estimator.stats.deliverySamples, 1,
-                       "the sample still feeds the delivery window")
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+        XCTAssertEqual(estimator.capacityBeliefBitsPerSecond ?? 0,
+                       Self.ceiling, accuracy: 500_000)
+
+        let fall = driver.beatUntilFall(
+            bottleneckMbps: 10, extraDelayMicros: 40_000)
+        XCTAssertEqual(fall.change, .overuse)
+        XCTAssertEqual(Double(fall.newRateBitsPerSecond ?? 0),
+                       10e6 * 0.85, accuracy: 0.6e6)
+    }
+
+    /// Jitter of 0 to 20 ms on every datagram scatters a 9 ms train past
+    /// recognition; a few hundred of them still say what the path carries.
+    /// From 5 Mbps the rate climbs to a 12 Mbps path and stops near it.
+    func testJitteredTrainsTogetherMeasureThePath() {
+        let estimator = makeEstimator {
+            $0.ceilingBitsPerSecond = 50_000_000
+            $0.initialRateBitsPerSecond = 5_000_000
+        }
+        let driver = EstimatorDriver(self, estimator, now: 100 * Self.ms)
+        var random: UInt64 = 7
+        func jitter() -> UInt64 {
+            random = random &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return (random >> 33) % 20_000
+        }
+        var highest = 0
+        for beat in 0..<1_600 {
+            driver.now += 25 * Self.ms
+            driver.clientMicros += 25_000
+            let pace = Double(estimator.rateBitsPerSecond)
+            let samples = train(
+                estimator, seqStart: driver.seq, count: 12,
+                frameNumber: UInt32(beat),
+                sendStartNS: driver.now - 60 * Self.ms,
+                sendSpacingNS: UInt64(1_152 * 8 / pace * 1e9),
+                bottleneckBitsPerSecond: min(pace, 12e6))
+            driver.seq += 12
+            for i in arrivals.indices { arrivals[i] += jitter() }
+            _ = estimator.ingest(
+                report(samples: samples, clientMicros: driver.clientMicros),
+                now: driver.now, inRecovery: false)
+            highest = max(highest, estimator.rateBitsPerSecond)
+            if beat == 1_200 {
+                XCTAssertGreaterThanOrEqual(
+                    estimator.rateBitsPerSecond, 11_000_000)
+            }
+        }
+        XCTAssertLessThanOrEqual(highest, 17_000_000)
+    }
+
+    /// An access point that sends every 8 ms makes a 12 Mbps link's trains
+    /// land at 300 Mbps. Each says the path carried our pace; together they
+    /// say 12 Mbps, and the same whether or not a report cuts them in two.
+    /// From 5 Mbps the rate climbs to the link and settles near it.
+    func testClumpedTrainsTogetherMeasureThePath() {
+        for cut in [false, true] {
+            let outcome = climbBehindClumps(
+                everyMs: 25, beats: 1_600, linkMbps: 12, cut: cut)
+            XCTAssertGreaterThanOrEqual(outcome.settled, 10_500_000)
+            XCTAssertLessThanOrEqual(outcome.highest, 20_000_000)
+        }
+    }
+
+    /// A screen that changes ten times a second still shows a fast link
+    /// through those clumps, though few trains a second make the climb slow.
+    func testAFewTrainsASecondStillClimbBehindClumps() {
+        let outcome = climbBehindClumps(
+            everyMs: 100, beats: 300, linkMbps: 200, cut: false)
+        XCTAssertGreaterThanOrEqual(outcome.settled, 25_000_000)
+    }
+
+    /// One 12-shard frame every `everyMs`, from 5 Mbps, through a link and
+    /// then a radio that sends about every 8 ms. `cut`: a report ends after
+    /// each frame's first clump, and the next one carries the rest.
+    private func climbBehindClumps(
+        everyMs: UInt64, beats: Int, linkMbps: Double, cut: Bool
+    ) -> (settled: Int, highest: Int) {
+        let estimator = makeEstimator {
+            $0.ceilingBitsPerSecond = 50_000_000
+            $0.initialRateBitsPerSecond = 5_000_000
+        }
+        let driver = EstimatorDriver(self, estimator, now: 100 * Self.ms)
+        var random = SplitMix64(seed: 7)
+        var turn: UInt64 = 0
+        var highest = 0
+        for beat in 0..<beats {
+            driver.now += everyMs * Self.ms
+            driver.clientMicros += everyMs * 1_000
+            let pace = Double(estimator.rateBitsPerSecond)
+            let samples = train(
+                estimator, seqStart: driver.seq, count: 12,
+                frameNumber: UInt32(beat),
+                sendStartNS: driver.now - 60 * Self.ms,
+                sendSpacingNS: UInt64(1_152 * 8 / pace * 1e9),
+                bottleneckBitsPerSecond: min(pace, linkMbps * 1e6))
+            driver.seq += 12
+            var free: UInt64 = 0
+            for i in arrivals.indices {
+                while turn < arrivals[i] {
+                    turn += 6_000 + random.next() % 4_000
+                }
+                free = max(free + 31, turn)
+                arrivals[i] = free
+            }
+            let landed = arrivals
+            let first = cut
+                ? landed.firstIndex { $0 > landed[0] + 1_000 } ?? 12 : 12
+            for part in [0..<first, first..<12] where !part.isEmpty {
+                arrivals = Array(landed[part])
+                _ = estimator.ingest(
+                    report(samples: Array(samples[part]),
+                           clientMicros: driver.clientMicros),
+                    now: driver.now, inRecovery: false)
+            }
+            highest = max(highest, estimator.rateBitsPerSecond)
+        }
+        return (estimator.rateBitsPerSecond, highest)
+    }
+
+    /// A NACK draws a report with one audio datagram in it, a millisecond
+    /// after one full of video. Audio is sparse, so its own floor reaches
+    /// back to when the queue was shorter. That is not the queue draining:
+    /// it still falls on time, and to what the trains measured.
+    func testALoneAudioReportDoesNotHideAGrowingQueue() {
+        let estimator = makeEstimator { $0.ceilingBitsPerSecond = 50_000_000 }
+        var now: UInt64 = 1_000 * Self.ms
+        var clientMicros: UInt64 = 1_000_000
+        var videoSeq = 0
+        var audioSeq = 0
+        func audio(
+            _ count: Int, delay: UInt64
+        ) -> [FeedbackReport.Dispersion.Sample] {
+            defer { audioSeq += count }
+            return train(
+                estimator, seqStart: audioSeq, count: count, bytes: 131,
+                channel: .audio, sendStartNS: now - 12 * Self.ms,
+                sendSpacingNS: 5 * Self.ms,
+                bottleneckBitsPerSecond: 131 * 8 / 0.005,
+                extraDelayMicros: delay)
+        }
+        func beat(mbps: Double, delay: UInt64) {
+            now += 25 * Self.ms
+            clientMicros += 25_000
+            let video = train(
+                estimator, seqStart: videoSeq, count: 12,
+                sendStartNS: now - 3 * Self.ms,
+                bottleneckBitsPerSecond: mbps * 1e6, extraDelayMicros: delay)
+            videoSeq += 12
+            _ = estimator.ingest(
+                report(samples: video + audio(3, delay: delay),
+                       clientMicros: clientMicros),
+                now: now, inRecovery: false)
+            now += Self.ms
+            clientMicros += 1_000
+            _ = estimator.ingest(
+                report(samples: audio(1, delay: delay),
+                       clientMicros: clientMicros),
+                now: now, inRecovery: false)
+        }
+        for _ in 0..<40 { beat(mbps: 50, delay: 0) }
+        XCTAssertEqual(estimator.rateBitsPerSecond, 50_000_000)
+        let opened = now
+        for step in 1...40 where estimator.rateBitsPerSecond == 50_000_000 {
+            beat(mbps: 8, delay: min(UInt64(step) * 33_000, 231_000))
+        }
+        XCTAssertLessThanOrEqual(now - opened, 600 * Self.ms)
+        XCTAssertLessThanOrEqual(estimator.rateBitsPerSecond, 8_000_000)
     }
 
     func testUniformlySlowTrainStillVotesHonest() {
@@ -218,7 +383,6 @@ final class RateEstimatorGateTests: XCTestCase {
         )
         XCTAssertEqual(estimator.stats.honestSamples, 1,
                        "a uniformly stretched train speaks for the path")
-        XCTAssertEqual(estimator.stats.stretchedTrainsRecused, 0)
     }
 
     func testSingleSocketBurstCannotDemoteCapacityBelief() {
@@ -1349,13 +1513,10 @@ final class RateEstimatorGateTests: XCTestCase {
     // the AP queues everything, then drains it in one compressed burst —
     // nothing lost, nothing slow, the path merely time-shifted. Host-side
     // that cycle is textbook overuse (two inflated reports, an anchor, a
-    // fall twice a second forever). The gate
-    // refuses the fall when the evidence spells a CLOSED HOLE: streak
-    // peak ≤ 150 ms, a fresh full train at ≥ 1.25 × the standing rate
-    // (only accumulated-then-released packets can read above our own
-    // pace), and conservation (loss clean, zero post-FEC). Growth does
-    // NOT defeat it — rising dwells mimic growth — but a hole past the
-    // ceiling, a drain below the pace, or any loss falls as ever.
+    // fall twice a second forever). No fall comes of it: the pressure must
+    // persist half a second, and while trains land far above our pace, as
+    // only accumulated packets can, delay that stands flat is no queue.
+    // Delay past 150 ms, or any loss, falls as ever.
 
     /// Repeated sub-150 ms gap-burst cycles — the
     /// scan-stall cadence — must not move the rate ONCE. Each cycle:
@@ -1391,7 +1552,7 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling,
             "the estimator rode through every stall cycle")
         XCTAssertEqual(estimator.stats.downshifts, 0)
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 10)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 10)
     }
 
     /// A dwell TRAIN with rising peaks (70 → 90 ms) mimics queue
@@ -1418,7 +1579,7 @@ final class RateEstimatorGateTests: XCTestCase {
                 rising dwells are not a building queue — the drain says \
                 the hole closed
                 """)
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 1)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 1)
         XCTAssertEqual(estimator.stats.downshifts, 0)
     }
 
@@ -1464,13 +1625,29 @@ final class RateEstimatorGateTests: XCTestCase {
         let drained = driver.beat(bottleneckMbps: 200, extraDelayMicros: 80_000)
         XCTAssertNil(drained.newRateBitsPerSecond,
             "the drain proves the hole closed — stall hold, no fall")
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 1)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 1)
         XCTAssertEqual(estimator.stats.downshifts, 0)
         XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling,
             """
                 the dwell cost ZERO rate moves — and therefore zero \
                 VBV-forced IDRs
                 """)
+    }
+
+    /// The route grows 40 ms longer and stays so. No queue stands on it:
+    /// its trains outrun our pace, as they did before. The rate never moves
+    /// while the old baseline ages out.
+    func testALongerRouteIsNotAQueue() {
+        let estimator = makeEstimator()
+        let driver = EstimatorDriver(self, estimator)
+        driver.prime(bottleneckMbps: 200)
+        for _ in 0..<800 {
+            driver.beat(bottleneckMbps: 200, extraDelayMicros: 40_000)
+        }
+        XCTAssertEqual(estimator.rateBitsPerSecond, Self.ceiling)
+        XCTAssertEqual(estimator.stats.downshifts, 0)
+        XCTAssertEqual(estimator.queuingDelayMicroseconds, 0,
+            "the longer route became the baseline")
     }
 
     /// A hole past the 150 ms ceiling is sustained degradation, not a
@@ -1495,7 +1672,6 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertEqual(Double(verdict.newRateBitsPerSecond!),
                        20e6 * 0.85, accuracy: 1.0e6,
             "a 400 ms hole is an outage, not a scan dwell — bite")
-        XCTAssertEqual(estimator.stats.stallHolds, 0)
     }
 
     /// Conservation is the third leg: a gap-burst shape WITH loss is a
@@ -1530,7 +1706,6 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertTrue(verdict.overuse)
         XCTAssertNotNil(verdict.newRateBitsPerSecond,
             "packets died — the hole did not close, the queue dropped")
-        XCTAssertEqual(estimator.stats.stallHolds, 0)
     }
 
     /// A closed hole ECHOES as a few NACKs: the client's completion
@@ -1552,18 +1727,18 @@ final class RateEstimatorGateTests: XCTestCase {
 
         // The dwell, echoing as one 2-shard NACK: 2 / ~4,800 attempted
         // ≈ 0.04% post-FEC — deep inside the clean column.
-        received += 400
+        received += 398
         XCTAssertNil(driver.beat(
             bottleneckMbps: 200,
             extraDelayMicros: 80_000,
-            channels: lossLedger(received: received, missing: 0),
+            channels: lossLedger(received: received, missing: 2),
             nacks: [try FeedbackReport.NackEntry( frame: FrameNumber(rawValue: 7), missingShards: [3, 4] )]
         ).newRateBitsPerSecond)
         received += 400
         let verdict = driver.beat(
             bottleneckMbps: 200,
             extraDelayMicros: 80_000,
-            channels: lossLedger(received: received, missing: 0)
+            channels: lossLedger(received: received, missing: 2)
         )
         XCTAssertTrue(verdict.overuse)
         XCTAssertNil(verdict.newRateBitsPerSecond,
@@ -1571,7 +1746,7 @@ final class RateEstimatorGateTests: XCTestCase {
                 a NACK echo inside the clean column is the hole's shadow, \
                 not congestion
                 """)
-        XCTAssertGreaterThanOrEqual(estimator.stats.stallHolds, 1)
+        XCTAssertGreaterThanOrEqual(estimator.stats.fallDeferrals, 1)
     }
 
     /// Feedback-direction loss: reports are unreliable by design (cumulative ledgers differenced across
@@ -1604,7 +1779,6 @@ final class RateEstimatorGateTests: XCTestCase {
         }
         XCTAssertEqual(clean.estimator.rateBitsPerSecond, Self.ceiling)
         XCTAssertEqual(clean.estimator.stats.downshifts, 0)
-        XCTAssertEqual(clean.estimator.stats.stallHolds, 0)
 
         // Genuine squeeze, same 50% report loss: the ingested inflated
         // reports still make the streak and the fall still bites.
@@ -1626,7 +1800,6 @@ final class RateEstimatorGateTests: XCTestCase {
         }
         XCTAssertTrue(fell,
             "feedback loss must not launder a genuine squeeze")
-        XCTAssertEqual(squeezed.estimator.stats.stallHolds, 0)
     }
 
     // MARK: - The capacity belief
@@ -1927,10 +2100,10 @@ final class RateEstimatorGateTests: XCTestCase {
         // The same storm against frames the pacer has long released:
         // honest path evidence — rung 3 bites and the regime steps.
         driver.now += 500 * Self.ms; driver.clientMicros += 500_000
-        received += 400
+        received += 4_000 - 6 * 31
         let honest = estimator.ingest(
             report(samples: [], clientMicros: driver.clientMicros,
-                   channels: lossLedger(received: received, missing: 0),
+                   channels: lossLedger(received: received, missing: 6 * 31),
                    nacks: try storm(200..<206)),
             now: driver.now, inRecovery: false
         )
@@ -2036,11 +2209,11 @@ final class RateEstimatorGateTests: XCTestCase {
                 missingShards: Array(0...30)
             )
         }
-        received += 1_200
+        received += 1_200 - 4 * 31
         XCTAssertNil(driver.beat(
             bottleneckMbps: 20,
             extraDelayMicros: 60_000,
-            channels: lossLedger(received: received, missing: 0),
+            channels: lossLedger(received: received, missing: 4 * 31),
             nacks: echo
         ).newRateBitsPerSecond)
 
@@ -2052,7 +2225,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let verdict = driver.beat(
                 bottleneckMbps: 20,
                 extraDelayMicros: 60_000,
-                channels: lossLedger(received: received, missing: 0)
+                channels: lossLedger(received: received, missing: 4 * 31)
             )
             XCTAssertNil(verdict.newRateBitsPerSecond,
                 "a sub-rung-3 NACK echo is a shadow, not instant corroboration")
@@ -2064,7 +2237,7 @@ final class RateEstimatorGateTests: XCTestCase {
         var verdict = driver.beat(
             bottleneckMbps: 20,
             extraDelayMicros: 60_000,
-            channels: lossLedger(received: received, missing: 0)
+            channels: lossLedger(received: received, missing: 4 * 31)
         )
         var beats = 0
         while verdict.newRateBitsPerSecond == nil, beats < 20 {
@@ -2072,7 +2245,7 @@ final class RateEstimatorGateTests: XCTestCase {
             verdict = driver.beat(
                 bottleneckMbps: 20,
                 extraDelayMicros: 60_000,
-                channels: lossLedger(received: received, missing: 0)
+                channels: lossLedger(received: received, missing: 4 * 31)
             )
             beats += 1
         }
@@ -2113,12 +2286,14 @@ final class RateEstimatorGateTests: XCTestCase {
         XCTAssertLessThan(settlePoint, startRate + 250_000,
             "prime must stay near the depressed settle, not race the ceiling")
 
-        // Continuous ~1% post-FEC residual with clean pre-FEC ledgers:
-        // 12 fresh NACK shards against ~1,200 attempted per beat.
+        // Continuous ~1% post-FEC residual, and no other loss: 12 fresh
+        // NACK shards, all missing, against 1,200 attempted per beat.
+        var missing: UInt32 = 0
         var climbs = 0
         let mildBefore = estimator.stats.upshiftsUnderMildPostFec
         for _ in 0..<160 {
-            received += 1_200
+            received += 1_188
+            missing += 12
             let residual = try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: frame),
                 missingShards: Array(0..<12)
@@ -2127,7 +2302,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let before = estimator.rateBitsPerSecond
             let verdict = driver.beat(
                 bottleneckMbps: Double(before) / 1e6,
-                channels: lossLedger(received: received, missing: 0),
+                channels: lossLedger(received: received, missing: missing),
                 nacks: [residual]
             )
             XCTAssertNotEqual(verdict.change, .postFecLoss,
@@ -2222,7 +2397,8 @@ final class RateEstimatorGateTests: XCTestCase {
         let beforeFall = estimator.rateBitsPerSecond
 
         // ~5% post-FEC: well past rung 3 against the rolling attempts.
-        received += 400
+        received += 400 - 80
+        var missing: UInt32 = 80
         let heavy = try (0..<4).map {
             try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: frame &+ UInt32($0)),
@@ -2231,7 +2407,7 @@ final class RateEstimatorGateTests: XCTestCase {
         }
         let fall = driver.beat(
             bottleneckMbps: 6,
-            channels: lossLedger(received: received, missing: 0),
+            channels: lossLedger(received: received, missing: missing),
             nacks: heavy
         )
         XCTAssertEqual(fall.change, .postFecLoss)
@@ -2240,7 +2416,8 @@ final class RateEstimatorGateTests: XCTestCase {
         let rateAfterFall = estimator.rateBitsPerSecond
         var climbs = 0
         for _ in 0..<40 {
-            received += 400
+            received += 380
+            missing += 20
             let keepHeavy = try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: frame),
                 missingShards: Array(0..<20)
@@ -2249,7 +2426,7 @@ final class RateEstimatorGateTests: XCTestCase {
             let before = estimator.rateBitsPerSecond
             let verdict = driver.beat(
                 bottleneckMbps: Double(max(before, 2_000_000)) / 1e6,
-                channels: lossLedger(received: received, missing: 0),
+                channels: lossLedger(received: received, missing: missing),
                 nacks: [keepHeavy]
             )
             if let rate = verdict.newRateBitsPerSecond, rate > before {
@@ -2616,7 +2793,7 @@ final class RateEstimatorGateTests: XCTestCase {
         let verdict = estimator.ingest(
             report(
                 samples: [], clientMicros: 2_000,
-                channels: lossLedger(received: 1_100, missing: 0),
+                channels: lossLedger(received: 1_097, missing: 3),
                 nacks: [nack]),
             now: 2 * Self.ms, inRecovery: false)
 
@@ -3014,7 +3191,7 @@ final class RateEstimatorGateTests: XCTestCase {
         driver.prime()
         let before = estimator.capacityBeliefBitsPerSecond ?? 0
         // A hole closes: one compressed drain at 300 Mbps (≫ pace ×
-        // stallBurstRateFactor). The belief may rise to ≈pace, never
+        // releasedTogetherFactor). The belief may rise to ≈pace, never
         // to the drain's instantaneous rate.
         driver.beat(bottleneckMbps: 300)
         let after = estimator.capacityBeliefBitsPerSecond ?? 0
@@ -3501,88 +3678,58 @@ final class RateEstimatorGateTests: XCTestCase {
                 """)
     }
 
-    /// A restore is a hypothesis that the path is clean again. Loss on
-    /// the quiet stream refutes it: the rate is back under the rate it
-    /// was restored from as soon as the loss window leaves the clean band
-    /// (not at the 10% fall threshold, not after FEC's hold), and it
-    /// stays there while the loss continues. Only a fresh clean stretch
-    /// restores again.
-    func testRestoreOnAStillLossyPathIsWithdrawnPromptly() {
+    /// A rate that came back on a quiet screen answers to loss like any
+    /// other: one datagram in five lost takes it down within the fall
+    /// law's beat and nothing raises it while the loss lasts. Once the path
+    /// runs clean it comes back again.
+    func testLossAfterAQuietRecoveryTakesTheRateDownAgain() {
         let rig = QuietScreenRig(self)
         rig.collapse()
-        var restoredFrom = rig.estimator.rateBitsPerSecond
-        var restoredAt: UInt64?
-        for _ in 0..<2_400 where restoredAt == nil {
-            restoredFrom = rig.estimator.rateBitsPerSecond
-            rig.quietBeat()
-            if rig.restored { restoredAt = rig.driver.now }
-        }
-        XCTAssertNotNil(restoredAt, "the clean quiet path never restored")
-        XCTAssertLessThan(restoredFrom * 2, rig.preFallRate)
+        XCTAssertNotNil(rig.quietUntilRestored(limitSeconds: 15))
 
-        // One datagram in five lost.
         let lossStart = rig.driver.now
-        var withdrawnAfter: UInt64?
-        for _ in 0..<40 where withdrawnAfter == nil {
-            let verdict = rig.quietBeat(lost: 1)
-            if rig.estimator.rateBitsPerSecond <= restoredFrom {
-                XCTAssertEqual(verdict.change, .loss)
-                withdrawnAfter = rig.driver.now - lossStart
+        var fellAfter: UInt64?
+        for _ in 0..<40 where fellAfter == nil {
+            if rig.quietBeat(lost: 1).change == .loss {
+                fellAfter = rig.driver.now - lossStart
             }
         }
-        XCTAssertLessThanOrEqual(withdrawnAfter ?? .max, 150 * Self.ms,
-            """
-                20% loss left the restore standing \
-                \(withdrawnAfter.map { "for \($0 / Self.ms) ms" } ?? "for 1 s")
-                """)
+        XCTAssertLessThanOrEqual(fellAfter ?? .max, 600 * Self.ms)
+        var rate = rig.estimator.rateBitsPerSecond
         for _ in 0..<400 {
             rig.quietBeat(lost: 1)
-            XCTAssertLessThanOrEqual(
-                rig.estimator.rateBitsPerSecond, restoredFrom,
-                "a lossy path was restored again")
+            XCTAssertLessThanOrEqual(rig.estimator.rateBitsPerSecond, rate,
+                "the rate rose while one datagram in five was lost")
+            rate = rig.estimator.rateBitsPerSecond
         }
+        XCTAssertLessThanOrEqual(rate, rig.preFallRate / 4)
         XCTAssertNotNil(rig.quietUntilRestored(limitSeconds: 30),
-            "a quiet path that runs clean again must restore again")
+            "a quiet path that runs clean again must recover again")
     }
 
-    /// A quiet screen cannot see a path that came back slower. Motion
-    /// does: its trains read the path, its excess builds a queue, and the
-    /// restored rate falls to no more than it was restored from on the
-    /// first overuse verdict — an unproven rate does not wait out the fall
-    /// law's 500 ms persistence. The path has now answered under load, so
-    /// the next quiet stretch does not restore again.
-    func testMotionOnASlowerPathUndoesTheRestore() {
+    /// Motion on a path that came back slower takes the recovered rate down
+    /// to what the path carries, and the quiet screen after it stays there:
+    /// its own small trains now measure the slower path.
+    func testMotionOnASlowerPathHoldsThroughTheNextQuiet() {
         let rig = QuietScreenRig(self)
         rig.collapse()
-        var restoredFrom = rig.estimator.rateBitsPerSecond
-        var restored = false
-        for _ in 0..<2_400 where !restored {
-            restoredFrom = rig.estimator.rateBitsPerSecond
-            rig.quietBeat()
-            restored = rig.restored
-        }
-        XCTAssertTrue(restored, "the clean quiet path never restored")
+        XCTAssertNotNil(rig.quietUntilRestored(limitSeconds: 15))
 
-        // Motion on a path that now carries only 10 Mbps.
         var queue: UInt64 = 0
-        var withdrawnAfter: UInt64?
+        var fellAfter: UInt64?
         let motionStart = rig.driver.now
-        for _ in 0..<80 where withdrawnAfter == nil {
+        for _ in 0..<80 where fellAfter == nil {
             rig.motionBeat(pathMbps: 10, queueMicros: &queue)
-            if rig.estimator.rateBitsPerSecond <= restoredFrom {
-                withdrawnAfter = rig.driver.now - motionStart
+            if rig.estimator.rateBitsPerSecond <= 10_000_000 {
+                fellAfter = rig.driver.now - motionStart
             }
         }
-        XCTAssertLessThanOrEqual(withdrawnAfter ?? .max, 100 * Self.ms,
-            """
-                motion on a 10 Mbps path left the restored rate standing \
-                \(withdrawnAfter.map { "for \($0 / Self.ms) ms" } ?? "for 2 s")
-                """)
-        // The queue drains; the screen goes quiet again on the slow path.
+        XCTAssertLessThanOrEqual(fellAfter ?? .max, 600 * Self.ms)
         for _ in 0..<1_200 {
             rig.quietBeat(pathMbps: 10)
-            XCTAssertLessThan(rig.estimator.rateBitsPerSecond, 25_000_000,
-                "a restore the path refuted under load was retried")
+            XCTAssertLessThanOrEqual(
+                rig.estimator.rateBitsPerSecond, 11_100_000,
+                "a quiet screen forgot what the path carries")
         }
     }
 

@@ -6,86 +6,73 @@
 //   • SEND LEDGER — (channel, seq) → (send instant, wire bytes, delivery
 //     frame, pace at release), recorded as the pacer releases each
 //     datagram; dispersion samples name (channel, seq) to match it.
-//   • DELIVERY RATE — matched samples split per CHANNEL, then per fresh-
-//     video FRAME, then into trains by send spacing. Audio cadence and
-//     repairs never bridge video shards into a synthetic low-capacity
-//     train and never vote on capacity (they still feed delay). A train
-//     of ≥3 packets yields (bytes behind the first arrival) / (arrival
-//     span) into a 10 s windowed MAX (BBR's shape); trains shorter than
-//     `minTrainPackets` weigh ×0.5. Client decimation only drops interior
+//   • TRAINS — matched samples split per CHANNEL, then per fresh-video
+//     FRAME, then by send spacing. Audio cadence and repairs never bridge
+//     video shards into a synthetic slow train. A train of ≥3 datagrams
+//     yields (bytes behind the first arrival) / (arrival span); one of
+//     `minTrainPackets` is FULL. Client decimation only drops interior
 //     samples, so the measurement errs low.
 //   • QUEUING DELAY — per channel, the delay floor: the minimum (arrival
 //     µs − send µs) over the latest reports that together span a report
 //     cadence and `delayFloorSamples` datagrams. A queue delays every
 //     datagram; jitter spares some. The baseline is a 10 s rolling min per
-//     channel and the inflation is the MAX across channels. Per channel because
-//     DSCP-aware bottlenecks give audio a fast lane that would mask a
-//     growing video queue. The clock offset cancels; skew is < 1 ms per
-//     window.
-//   • LOSS — cumulative per-channel ledgers differenced report to report
-//     over a rolling 1 s window (pre-FEC). The client's `missing` is net
-//     of late arrivals, so the difference is signed: a reordered datagram
-//     adds one where its gap showed and takes it back where it landed. POST-FEC LOSS — deduped
-//     (frame, shard) NACKs over the same window against video datagrams
-//     attempted; > 2% is rung 3. A NACKed shard the client also reports
-//     arriving was late, not lost, and a frame left missing no more than
-//     its parity was completed by FEC: neither counts.
-//   • CONTROL LAW — the verdicts decide WHEN; the CAPACITY BELIEF decides
-//     WHERE:
-//     - overuse (inflation > threshold on consecutive reports) falls to
-//       clamp(min(0.85 × belief, 0.85 × rate)) under the HONESTY LAW in
-//       `applyControlLaw`; at most one fall per 500 ms;
-//     - pre-FEC loss < 2% is clean, 2–10% HOLDS (FEC parity's band),
-//       > 10% falls ×(1 − loss/2);
-//     - post-FEC loss > 2% falls ×0.85 (not held: FEC did not absorb it);
-//     - rises need fresh delivery evidence, post-FEC ≤ 2% with pre-FEC
-//       < 2%, or post-FEC in its clean column with pre-FEC < 5% (loss FEC
-//       hides is the path's nature; a link that drops when overdriven
-//       stops the climb there), 1 s after any fall: ≤10%/s toward the PROBE ceiling
-//       min(ceiling, belief × probeHeadroomFactor) — or, while the rate
-//       sits under 90% of the rate an overuse fall left behind (for 10 s;
-//       any fall after that climb began cancels it),
-//       `recoveryUpshiftPerSecond` back toward it. A crash (belief
-//       demoted below half the rate) arms no probe cadence: it located
-//       no wall. The probe ceiling still bounds every step to what
-//       the latest trains proved, so a path that stayed low parks the
-//       climb exactly as before. The rate may sit
-//       above the delivery max: paced sends self-limit the measurement
-//       to ≈ the rate, so a max-derived cap would spiral to the floor.
-//       Only post-FEC < 0.5% (the clean column) updates lastGoodRate;
-//     - the QUIET RESTORE: a screen too quiet to send full trains cannot
-//       prove capacity, so once reports have read clean for 5 s on real
-//       traffic with no full train, the rate returns to the highest
-//       rate a fall left behind. Until trains prove it (belief ×
-//       probeHeadroomFactor ≥ rate) it is unproven: the first overuse
-//       verdict, pre-FEC loss past the clean band or post-FEC past the
-//       clean column falls to no higher than where it lifted from;
-//     - falls also need fresh delivery evidence OR standing pacer backlog;
-//       sparse keepalive (neither) freezes rather than ratcheting down,
-//       since the host never pads traffic just to probe.
+//     channel and the inflation is the MAX across the channels heard
+//     within a report cadence, because DSCP-aware bottlenecks give audio a
+//     fast lane that would mask a growing video queue. The clock offset
+//     cancels; skew is < 1 ms per window.
+//   • LOSS — before FEC: cumulative per-channel ledgers differenced report
+//     to report over a rolling 1 s window. The client's `missing` is net of
+//     late arrivals, so the difference is signed: a reordered datagram adds
+//     one where its gap showed and takes it back where it landed. Past FEC:
+//     one book per frame of shards asked for and shards arrived; a frame
+//     lost what it asked for and never got, if that is more than its
+//     parity. Each report gets one `LossVerdict` from the two.
+//   • THE CAPACITY BELIEF — what the path has proved it carries. A paced
+//     sender never measures more than it sends, so samples are censored
+//     from above by our own pace.
+//     - A train may RAISE it, capped at the pace recorded at its
+//       release. It never ages.
+//     - Only a fall LOWERS it, to the median of fresh HONEST full trains:
+//       those more than `censoredSampleMarginFraction` below their pace,
+//       which the path, not we, slowed.
+//     - While the AIR SHAPES the trains (one arrived out of order, or
+//       well above its pace, so a radio held it and let it go at once), one
+//       train measures the jitter or the air, not the path. Then `TrainFit`,
+//       a line through the latest of them, speaks for all, up and down;
+//       until it has enough trains, nothing raises a belief and single
+//       trains may still lower it.
+//   • CONTROL LAW — at most one fall per 500 ms, for one reason:
+//     - a STANDING QUEUE (inflation past the threshold on two reports
+//       running) falls to 0.85 × min(belief, rate), once loss shows too or
+//       it has stood `beliefDemotionSustainNS`. A queue that is draining
+//       (its delay is a quarter below its peak) starts that clock over; no
+//       train's speed does. Only trains since the clock started say how
+//       fast a queue's path is. Delay that stands flat holds the rate if
+//       our own backlog explains it, or if the air shapes the trains, when
+//       it may be a longer route: then only delay that grows, or passes
+//       `flatDelayExcuseMicroseconds`, is a queue.
+//     - FAILING LOSS falls by half the loss, or ×0.85 if only FEC's
+//       leftovers fail. Once it has failed for `lossOutlastsFallsNS` it is
+//       the path's own, and the rate falls to the share that arrives.
+//     A fall needs a recent train or standing backlog, and a rise a recent
+//     train: the host never pads traffic to probe, so keepalive moves
+//     nothing.
+//     Otherwise the rate RISES, from 1 s after any fall, while no queue
+//     stands and loss is coping or better: 10% a second, never past
+//     belief × `probeHeadroomFactor` or the ceiling. Below 90% of the rate
+//     a queue or the path's own loss last cut, it rises at
+//     `recoveryUpshiftPerSecond`, inside the same bound. After a probe
+//     just past the belief fails, the next waits `probeCadenceNS`.
 //     Floor 2 Mbps: the smallest posture that pays the protected-traffic
 //     reserve and one worst-column 1+2 FEC flight in the 25 ms burst
 //     budget. Ceiling: the negotiated session rate.
-//   • THE CAPACITY BELIEF — a paced sender never measures more than it
-//     sends, so delivery samples are censored from above by our own rate.
-//     - Invariant 1: each full train is classified at production against
-//       the pace recorded at its release: CENSORED (≈ or above the pace),
-//       HONEST (more than `censoredSampleMarginFraction` below it — the
-//       path stretched it) or COMPRESSED (≥ `stallBurstRateFactor` × pace,
-//       a drain). Any full train may RAISE the belief (capped at its pace);
-//       only honest ones vote in a fall anchor.
-//     - Invariant 2: the belief never ages; it demotes only at an
-//       executing fall, to a fresh honest median below it. Pressure must
-//       persist `beliefDemotionSustainNS` (a full fall-limiter window
-//       into the next) unless instantly corroborated by loss, so a radio
-//       dwell cannot sustain it and a real squeeze does within ~1 s.
-//     - NACKs for frames still queued in our own pacer are the client's
-//       completion presumption expiring mid-drain, not path evidence:
-//       the session passes them as `recusedNackFrames`. Host-side drops
-//       never read as path loss: the pacer drops before a chan-2 seq is
-//       assigned, and a released datagram the socket seam drops (shed,
-//       purged, unsendable) is credited through `noteHostDroppedVideo`
-//       against the client's next `missing` counts.
+//   • WHAT IS NOT THE PATH — NACKs for frames still queued in our own pacer
+//     are the client's completion presumption expiring mid-drain: the
+//     session passes them as `recusedNackFrames`. Host-side drops never
+//     read as path loss: the pacer drops before a chan-2 seq is assigned,
+//     and a released datagram the socket seam drops (shed, purged,
+//     unsendable) is credited through `noteHostDroppedVideo` against the
+//     client's next `missing` counts.
 //   • RECOVERY VERDICTS — while the machine is in RECOVERY each report
 //     closes windows of ≥25 ms; a window is clean iff it saw no fresh
 //     loss and no overuse. Silence is the silence detector's job.
@@ -140,6 +127,22 @@ extension RateEstimator {
     /// get no anchor vote (short-train dispersion is noisy).
     static let minTrainPackets: Int = 8
 
+    /// How long one train that the air shaped marks the path.
+    static let shapedMemoryNS: UInt64 = 1_000_000_000
+
+    /// How many trains that the air shaped it takes to say how fast the path
+    /// is, and how many may. Averaging 32 leaves ± 10 ms of jitter about a
+    /// fifth of a small train's span.
+    static let trainFitMinTrains = 32
+    static let trainFitMaxTrains = 256
+
+    /// How long a train stays in the fit while there are enough without it.
+    /// An old one left at an older pace and holds a climb to it, so a clumped
+    /// train goes soon. Jitter takes far more than 32 trains to cancel well,
+    /// so a reordered one stays longer.
+    static let clumpedTrainMemoryNS: UInt64 = 2_000_000_000
+    static let jitteredTrainMemoryNS: UInt64 = 5_000_000_000
+
     /// How many recent full-train samples the anchor medians span (raw
     /// and honest). 3 with 2 consecutive overuse reports: a genuine drop
     /// fills two slots by fire time, a lone outlier is outvoted.
@@ -165,29 +168,18 @@ extension RateEstimator {
     /// one squeezed IDR's drain).
     static let selfReferenceBacklogWindowNS: UInt64 = 5_000_000
 
-    /// The largest inflation-streak peak still booked as a stall hold
-    /// (Wi-Fi scan dwells run 70–100 ms; longer is real degradation).
-    static let stallGapCeilingMicroseconds: Int64 = 150_000
+    /// The longest delay that may stand flat and still be a longer route.
+    /// Wi-Fi scan dwells run 70–100 ms; longer is an outage.
+    static let flatDelayExcuseMicroseconds: Int64 = 150_000
 
-    /// A full train at least this multiple of its pace is a COMPRESSED
-    /// drain: packets accumulated and were released together (above
-    /// pacing noise, far below any real AP drain).
-    static let stallBurstRateFactor: Double = 1.25
+    /// A train at least this multiple of its pace was held and released
+    /// together: its speed is the air's, not the path's.
+    static let releasedTogetherFactor: Double = 1.25
 
-    /// How fresh drain evidence must be to book a stall hold.
-    static let stallEvidenceWindowNS: UInt64 = 500_000_000
-
-    /// Invariant 1: a full train measuring at or above (1 − this) × the
-    /// pace recorded at its release is CENSORED — it measures our own
+    /// A full train measuring at or above (1 − this) × the pace
+    /// recorded at its release is CENSORED — it measures our own
     /// pacing, may raise the belief, and never votes in a fall anchor.
     static let censoredSampleMarginFraction: Double = 0.2
-
-    /// A slow path stretches a train uniformly; a radio hole opens ONE
-    /// dominating gap. A train whose largest inter-arrival exceeds this
-    /// fraction of its arrival span measured a hole: it keeps its other
-    /// roles but gets no honest vote. 0.5 sits far above a uniform
-    /// train's share (≈1/(n−1)) and below a stall's (>0.9).
-    static let stretchGapDominanceFraction: Double = 0.5
 
     /// A path-capacity witness must span more than one socket microburst.
     /// Datagrams accepted by one sendmmsg share one timestamp; receiver-side
@@ -195,8 +187,8 @@ extension RateEstimator {
     /// probe. One millisecond requires evidence across pacer quanta.
     static let honestMinSendSpanNS: UInt64 = 1_000_000
 
-    /// Invariant 2: how long overuse pressure must persist before an
-    /// uncorroborated fall may execute — a full fall-limiter window, so
+    /// How long overuse pressure must persist before an uncorroborated
+    /// fall may execute — a full fall-limiter window, so
     /// the evidence spans ≥2 windows. A dwell cannot sustain it.
     static let beliefDemotionSustainNS: UInt64 = 500_000_000
 
@@ -204,35 +196,20 @@ extension RateEstimator {
     /// demote the belief later.
     static let honestVoteWindowNS: UInt64 = 2_000_000_000
 
-    /// Consecutive reports whose inflation sits at or below half the
-    /// streak's peak (and at least `overuseThresholdMicroseconds` under
-    /// it) before the streak counts as DRAINED. Two, like the overuse
-    /// verdict itself: one lucky report minimum is not a trend.
-    static let drainCorroborationReports: Int = 2
-
-    /// Pre-FEC loss fraction below which the window reads clean.
+    /// Where `LossVerdict` draws its lines: on loss before FEC…
     static let lossCleanThreshold: Double = 0.02
-
-    /// Pre-FEC loss fraction below which the rate may still climb, at the
-    /// ordinary budget, while FEC hides the loss (post-FEC at or below
-    /// `postFecCleanThreshold`) and delay is flat.
     static let lossClimbThreshold: Double = 0.05
-
-    /// Pre-FEC loss fraction above which the rate falls ×(1 − loss/2).
-    /// Between the two thresholds the rate HOLDS (FEC absorbs it).
     static let lossDownshiftThreshold: Double = 0.10
+    /// …and on what FEC left (shards asked for over video datagrams
+    /// attempted). The FEC regime steps on these two as well.
+    static let postFecCleanThreshold: Double = 0.005
+    static let postFecDownshiftThreshold: Double = 0.02
+
+    /// Loss failing for this long has outlasted six falls.
+    static let lossOutlastsFallsNS: UInt64 = 3_000_000_000
 
     /// The loss accounting window.
     static let lossWindowNS: UInt64 = 1_000_000_000
-
-    /// Post-FEC loss fraction (NACKed shards / video datagrams
-    /// attempted, over `lossWindowNS`) above which rung 3 fires: a
-    /// downshift plus an FEC regime step up.
-    static let postFecDownshiftThreshold: Double = 0.02
-
-    /// Post-FEC loss below which the window reads clean for the regime
-    /// ladder and lastGoodRate.
-    static let postFecCleanThreshold: Double = 0.005
 
     /// How long post-FEC loss must sit below `postFecCleanThreshold`
     /// before the regime steps back down to clean.
@@ -261,27 +238,12 @@ extension RateEstimator {
     /// located wall, so it arms no cadence.
     static let crashDemotionFraction: Double = 0.5
 
-    /// The recovery climb: while the rate sits under
-    /// `recoveryTargetFraction` of the rate an overuse fall left behind,
-    /// rises run at this per-second budget instead of `upshiftPerSecond`
-    /// (1.0 ≈ ×2.7 per second compounded at the report cadence), still
-    /// capped per step by the probe ceiling.
+    /// The climb's budget while the rate is under `recoveryTargetFraction`
+    /// of what it was before a standing queue cut it (1.0 ≈ ×2.7 per second
+    /// compounded at the report cadence), still capped per step by the
+    /// probe ceiling.
     static let recoveryUpshiftPerSecond: Double = 1.0
     static let recoveryTargetFraction: Double = 0.9
-    /// How long a fall's pre-fall rate stays a recovery target.
-    static let recoveryTargetWindowNS: UInt64 = 10_000_000_000
-
-    /// A QUIET RESTORE returns the rate to what a fall left behind once,
-    /// for this long, every report has read clean (no inflation, pre-FEC
-    /// below `lossCleanThreshold`, post-FEC in the clean column) and no
-    /// full train has spoken: a screen whose frames cannot prove capacity.
-    /// The same hold the FEC regime takes to trust the path again.
-    static let quietRestoreCleanNS: UInt64 = 5_000_000_000
-    /// And only once the clean stretch carried this many datagrams: with
-    /// none lost in 3 / `lossCleanThreshold`, loss sits under the clean
-    /// band at 95% confidence. Silence is not a clean path.
-    static let quietRestoreEvidenceDatagrams =
-        Int((3 / lossCleanThreshold).rounded(.up))
 
     /// No upshift this long after a downshift (queue drain time).
     static let upshiftHoldAfterDownshiftNS: UInt64 = 1_000_000_000
@@ -300,6 +262,132 @@ extension RateEstimator {
     /// wire rate (131 B × 300/s ≈ 315 kbps at defaults) and control.
     public static let audioReserveBitsPerSecond: Int = 320_000
     public static let controlReserveBitsPerSecond: Int = 500_000
+}
+
+/// What the last second's loss says about the path, mildest first. Every
+/// rule that looks at loss asks this.
+enum LossVerdict: Int, Comparable {
+    /// Under 2% lost, and FEC repaired it.
+    case clean
+    /// Under 2% lost, and a little of it got past FEC: what a hole that
+    /// just closed leaves behind.
+    case echo
+    /// Under 5% lost, and FEC repaired it: the path's nature, which a
+    /// slower rate would not change. The rate may climb.
+    case coping
+    /// More than that: the rate holds.
+    case strained
+    /// Over 10% lost, or over 2% past FEC: the rate falls.
+    case failing
+
+    init(beforeFec: Double, pastFec: Double) {
+        if beforeFec > RateEstimator.lossDownshiftThreshold
+            || pastFec > RateEstimator.postFecDownshiftThreshold {
+            self = .failing
+        } else if beforeFec < RateEstimator.lossCleanThreshold {
+            self = pastFec <= RateEstimator.postFecCleanThreshold
+                ? .clean : .echo
+        } else {
+            self = beforeFec < RateEstimator.lossClimbThreshold
+                && pastFec <= RateEstimator.postFecCleanThreshold
+                ? .coping : .strained
+        }
+    }
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// How fast a path carries trains that the air shaped. Jitter moves each
+/// datagram alone, and a radio holds them and lets them go in clumps, so one
+/// train's span says little. Across many trains both cancel: the slope of
+/// arrival time over bytes sent, fitted by least squares with each train
+/// keeping its own start, is the path's.
+private struct TrainFit {
+    private struct Train {
+        /// Its latest report.
+        var at: UInt64
+        var frame: UInt32?
+        var inOrder: Bool
+        var lastSendNS: UInt64
+        var firstArrival: UInt64
+        var count = 0.0, sent = 0.0
+        var sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0
+
+        mutating func add(bytes: Int, arrivalMicros: UInt64) {
+            sent += Double(bytes) * 8
+            let arrival = Double(
+                Int64(bitPattern: arrivalMicros &- firstArrival)) / 1e6
+            count += 1
+            sumX += sent
+            sumY += arrival
+            sumXX += sent * sent
+            sumXY += sent * arrival
+        }
+
+        var bits: Double { sumXX - sumX * sumX / count }
+        var seconds: Double { sumXY - sumX * sumY / count }
+    }
+    private var trains = Deque<Train>()
+
+    /// One train in send order, its datagrams no further apart than `gapNS`.
+    /// A report that ends inside a clumped train ends it between two clumps,
+    /// where the time is, so the next report's part goes on where this one
+    /// stopped. Not if either part is out of order: the datagrams that miss
+    /// a report are then the late ones, and joining them would read slow.
+    mutating func add(
+        _ datagrams: some Collection<(
+            bytes: Int, sendNS: UInt64, arrivalMicros: UInt64)>,
+        frame: UInt32?, gapNS: UInt64, now: UInt64
+    ) {
+        guard let first = datagrams.first else { return }
+        let inOrder = !zip(datagrams, datagrams.dropFirst()).contains {
+            $0.arrivalMicros > $1.arrivalMicros
+        }
+        let goesOn = trains.last.map {
+            $0.frame == frame && $0.inOrder && inOrder
+                && first.sendNS >= $0.lastSendNS
+                && first.sendNS - $0.lastSendNS <= gapNS
+        } ?? false
+        if !goesOn {
+            trains.append(Train(
+                at: now, frame: frame, inOrder: inOrder,
+                lastSendNS: first.sendNS, firstArrival: first.arrivalMicros))
+        }
+        let index = trains.count - 1
+        trains[index].at = now
+        for datagram in datagrams {
+            trains[index].add(bytes: datagram.bytes,
+                              arrivalMicros: datagram.arrivalMicros)
+            trains[index].lastSendNS = datagram.sendNS
+        }
+        while trains.count > RateEstimator.trainFitMaxTrains {
+            trains.removeFirst()
+        }
+    }
+
+    mutating func expire(now: UInt64) {
+        while let first = trains.first {
+            let memory = trains.count <= RateEstimator.trainFitMinTrains
+                ? RateEstimator.sampleWindowNS
+                : first.inOrder ? RateEstimator.clumpedTrainMemoryNS
+                : RateEstimator.jitteredTrainMemoryNS
+            guard now &- first.at > memory else { return }
+            trains.removeFirst()
+        }
+    }
+
+    mutating func removeAll() { trains.removeAll() }
+
+    /// Bits per second, or nil while too few trains say. Infinite when they
+    /// show no time passing at all.
+    var rate: Double? {
+        guard trains.count >= RateEstimator.trainFitMinTrains else {
+            return nil
+        }
+        let bits = trains.reduce(0) { $0 + $1.bits }
+        let seconds = trains.reduce(0) { $0 + $1.seconds }
+        return seconds > 0 ? bits / seconds : .infinity
+    }
 }
 
 /// What one ingested report did to the estimate — the session applies
@@ -348,9 +436,6 @@ public struct RateEstimatorStats: Equatable, Sendable {
     public var upshiftsCadenceHeld = 0
     /// Rises taken at the recovery budget toward a pre-fall rate.
     public var recoveryUpshifts = 0
-    /// Quiet restores to a pre-fall rate, and those fresh trouble undid.
-    public var quietRestores = 0
-    public var quietRestoreWithdrawals = 0
     /// Climbs admitted while post-FEC sat between the clean column and
     /// rung 3.
     public var upshiftsUnderMildPostFec = 0
@@ -360,22 +445,16 @@ public struct RateEstimatorStats: Equatable, Sendable {
     /// Persisted overuse held because its only witnesses were censored
     /// samples under our own standing backlog.
     public var selfReferenceHolds = 0
-    /// Unpersisted overuse withheld with fresh drain evidence inside a
-    /// bounded hole (the receiver's radio blinked).
-    public var stallHolds = 0
-    /// Other overuse withheld awaiting invariant 2's persistence; the
+    /// Overuse withheld until the queue has stood long enough; the
     /// fall limiter stays unconsumed.
     public var fallDeferrals = 0
-    /// Inflation streaks restarted because the queue drained to half
-    /// its peak: the pressure was spent, its honest votes purged.
+    /// Inflation streaks restarted because the queue was draining.
     public var drainRestarts = 0
     public var lossDownshifts = 0
     /// Full-train samples classified CENSORED (or compressed).
     public var censoredSamples = 0
     /// Full-train samples classified HONEST that voted.
     public var honestSamples = 0
-    /// Would-be honest trains whose span was one dominating gap.
-    public var stretchedTrainsRecused = 0
     /// Would-be honest trains confined to one socket/pacer microburst.
     public var burstGeometryTrainsRecused = 0
     /// Times a sample raised the capacity belief.
@@ -493,7 +572,7 @@ public final class RateEstimator {
         /// The shard it carries, which a NACK names.
         var shard: SentShard?
         /// The pacer's rate when this datagram was released
-        /// (invariant 1's classification input).
+        /// (what tells a censored sample from an honest one).
         var paceBitsPerSecond: Int
     }
 
@@ -525,7 +604,7 @@ public final class RateEstimator {
     // MARK: Capacity belief
 
     /// Raised instantly by any full-train sample above it (capped at the
-    /// train's pace); falls only by invariant-2 demotion, never by aging.
+    /// train's pace); falls only by `demoteBelief`, never by aging.
     private var beliefBits: Double?
     /// Probe cadence: after a failed probe, rises back INTO the band
     /// wait until this instant. Band floor `.infinity` = no hold armed.
@@ -535,27 +614,17 @@ public final class RateEstimator {
     /// fall below the belief. FIFO of `overuseAnchorSampleCount`, expired
     /// past `honestVoteWindowNS`.
     private var recentHonestDeliveries = Deque<(at: UInt64, rate: Double)>()
-    /// When the current overuse streak opened (invariant 2's clock).
+    /// When the current overuse streak opened.
     private var inflatedStreakSinceNS: UInt64?
-    /// The rate an overuse fall left behind, and until when the climb
-    /// may recover toward it at the recovery budget. Cleared on arrival,
-    /// on expiry, and by any fall after the recovery climb began (the
-    /// path pushed back).
-    private var recoveryTargetBits: Double?
-    private var recoveryTargetUntilNS: UInt64 = 0
-    private var recoveryClimbStarted = false
-    /// The highest rate a fall left behind, which a quiet restore returns
-    /// to; retired once the rate stands at `recoveryTargetFraction` of it
-    /// unrestored, or when motion's trains refute a restore.
-    private var restoreTargetBits: Double?
-    /// Set while a quiet restore holds the rate above what trains proved:
-    /// the rate it lifted. Cleared when the belief catches up (the rate is
-    /// back inside the probe ceiling) or by the fall that undoes it.
-    private var restoredFromBits: Double?
-    /// The current clean stretch: when it opened and the datagrams the
-    /// client counted received inside it.
-    private var cleanSinceNS: UInt64
-    private var cleanDatagrams = 0
+    /// The last train that the air shaped, and what such trains say
+    /// together.
+    private var shapedAt: UInt64?
+    private var trainFit = TrainFit()
+    /// Since when every report has found the loss failing.
+    private var failingSinceNS: UInt64?
+    /// The highest rate that a standing queue or the path's own loss has
+    /// cut, until the rate is back at `recoveryTargetFraction` of it.
+    private var rateBeforeFall: Double?
 
     private struct DelaySample {
         var at: UInt64
@@ -565,6 +634,8 @@ public final class RateEstimator {
     }
     /// Per-channel rolling baselines (see the header).
     private var delayBaselineWindows: [UInt8: [DelaySample]] = [:]
+    /// Each channel's inflation where a report last named it.
+    private var channelInflation: [UInt8: (at: UInt64, micros: Int64)] = [:]
     /// The latest path promotion. A report still in flight describes
     /// datagrams sent on the old path; those samples measure that path
     /// and never seed the new one's baseline, trains or belief.
@@ -576,10 +647,7 @@ public final class RateEstimator {
     /// The worst inflation in the current streak; packets held through
     /// a dwell carry its length as delay, so this bounds the hole.
     private var inflatedStreakPeakMicros: Int64?
-    /// Consecutive reports of the current streak drained to half its
-    /// peak (see `drainCorroborationReports`).
-    private var drainedStreakReports = 0
-    /// The freshest full train's raw measurement (drain evidence).
+    /// The freshest full train's raw measurement, for the fall's log.
     private var lastFullTrainRate: Double?
     private var lastFullTrainAt: UInt64?
 
@@ -602,22 +670,27 @@ public final class RateEstimator {
 
     // MARK: Post-FEC (NACK) state
 
-    private struct PostFecSample {
+    /// What the client said of one frame's shards, in whatever order the
+    /// network delivered it.
+    private struct FrameBook {
+        /// The latest word on the frame, and when it was first asked for.
         var at: UInt64
-        var frame: UInt32
-        var shardCount: Int
+        var askedAt: UInt64?
+        var asked: Set<UInt8> = []
+        var arrived: Set<UInt8> = []
+        var parityShards = 0
+
+        /// Shards asked for that never came. A frame missing no more than
+        /// its parity was completed by FEC and lost nothing.
+        var lost: Int {
+            let missing = asked.subtracting(arrived).count
+            return missing > parityShards ? missing : 0
+        }
     }
-    private var postFecWindow: [PostFecSample] = []
-    /// (frame << 8 | shard) → last counted instant: the same shard
-    /// re-NACKed across reports inside the window counts once.
-    private var recentNackShards: [UInt64: UInt64] = [:]
-    /// Each frame's shards reported arriving, within `lossWindowNS` of the
-    /// last: the network may deliver that report before the NACK. Only sent
-    /// shards enter, so what is sent in the window bounds it.
-    private var arrivedShards:
-        [UInt32: (at: UInt64, shards: Set<UInt8>, parityShards: Int)] = [:]
-    /// The last instant post-FEC loss sat at or above the clean
-    /// threshold (or a NACK arrived) — the step-down hold's anchor.
+    /// The frames heard of inside `lossWindowNS`.
+    private var frameBooks: [UInt32: FrameBook] = [:]
+    /// The last instant post-FEC loss sat above the clean threshold (or a
+    /// NACK arrived): the step-down hold's anchor.
     private var lastPostFecEvidenceAt: UInt64?
 
     // MARK: Control-law state
@@ -644,7 +717,6 @@ public final class RateEstimator {
         self.rateBitsPerSecond = initial
         self.lastGoodRate = initial
         self.lastAdjustAt = now
-        self.cleanSinceNS = now
         self.ledger = [SendRecord?](
             repeating: nil, count: Self.sendLedgerCapacity
         )
@@ -716,7 +788,7 @@ public final class RateEstimator {
         stats.reportsIngested += 1
         expireWindows(now: now)
 
-        let (newMissing, newReceived) = absorbChannelLedgers(report, now: now)
+        let newMissing = absorbChannelLedgers(report, now: now)
         let newNackShards = absorbNacks(
             report, recusedFrames: recusedNackFrames, now: now
         )
@@ -726,22 +798,18 @@ public final class RateEstimator {
         enforceEvidenceCaps()
 
         let lossFraction = currentLossFraction()
-        let postFecLossFraction = currentPostFecLossFraction()
+        let postFecLossFraction = currentPostFecLossFraction(now: now)
+        let loss = LossVerdict(
+            beforeFec: lossFraction, pastFec: postFecLossFraction)
+        failingSinceNS = loss == .failing ? failingSinceNS ?? now : nil
         let overuse = inflated
             && consecutiveInflatedReports >= Self.overuseConsecutiveReports
         if overuse { stats.overuseVerdicts += 1 }
-        if consecutiveInflatedReports > 0
-            || lossFraction >= Self.lossCleanThreshold
-            || postFecLossFraction > Self.postFecCleanThreshold {
-            cleanSinceNS = now
-            cleanDatagrams = 0
-        } else {
-            cleanDatagrams += newReceived
-        }
 
         let oldRate = rateBitsPerSecond
         let change = applyControlLaw(
             overuse: overuse,
+            loss: loss,
             lossFraction: lossFraction,
             postFecLossFraction: postFecLossFraction,
             pacerBacklogBytes: pacerBacklogBytes,
@@ -789,12 +857,11 @@ public final class RateEstimator {
     static let lossSampleCap = 256
     static let delaySampleCapPerChannel = 1_024
     static let deliverySampleCap = 2_048
-    static let nackShardMemoryCap = 4_096
+    static let frameBookCap = 256
 
     /// Evidence entries retained across every window (test seam).
     @_spi(Testing) public var retainedEvidenceCount: Int {
-        lossWindow.count + postFecWindow.count + deliveryWindow.count
-            + recentNackShards.count
+        lossWindow.count + frameBooks.count + deliveryWindow.count
             + delayBaselineWindows.values.reduce(0) { $0 + $1.count }
     }
 
@@ -802,8 +869,12 @@ public final class RateEstimator {
         if lossWindow.count > Self.lossSampleCap {
             lossWindow.removeFirst(lossWindow.count - Self.lossSampleCap)
         }
-        if postFecWindow.count > Self.lossSampleCap {
-            postFecWindow.removeFirst(postFecWindow.count - Self.lossSampleCap)
+        if frameBooks.count > Self.frameBookCap {
+            let oldest = frameBooks.sorted { $0.value.at < $1.value.at }
+            for (frame, _) in oldest.prefix(
+                frameBooks.count - Self.frameBookCap) {
+                frameBooks.removeValue(forKey: frame)
+            }
         }
         if deliveryWindow.count > Self.deliverySampleCap {
             deliveryWindow.removeFirst(
@@ -818,11 +889,6 @@ public final class RateEstimator {
                 delayBaselineWindows.values[index].removeFirst(excess)
             }
             index = delayBaselineWindows.values.index(after: index)
-        }
-        // Dedupe memory only: forgetting it can double-count a re-NACK,
-        // never miss a fresh one.
-        if recentNackShards.count > Self.nackShardMemoryCap {
-            recentNackShards.removeAll(keepingCapacity: true)
         }
     }
 
@@ -868,6 +934,7 @@ public final class RateEstimator {
         pathChangedAtNS = now
         forgetPathEvidence(belief: rateBitsPerSecond)
         delayBaselineWindows.removeAll(keepingCapacity: true)
+        channelInflation.removeAll(keepingCapacity: true)
         consecutiveInflatedReports = 0
         inflatedStreakStartMicros = nil
         inflatedStreakPeakMicros = nil
@@ -882,6 +949,7 @@ public final class RateEstimator {
         beliefBits = Double(belief)
         deliveryWindow.removeAll(keepingCapacity: true)
         deliveryWindowMax = nil
+        trainFit.removeAll()
         recentRawDeliveries.removeAll(keepingCapacity: true)
         recentHonestDeliveries.removeAll(keepingCapacity: true)
         lastDeliveryRate = nil
@@ -890,10 +958,8 @@ public final class RateEstimator {
         lastFullTrainAt = nil
         cadenceHoldUntilNS = 0
         cadenceBandFloorBits = .infinity
-        recoveryTargetBits = nil
-        recoveryClimbStarted = false
-        restoreTargetBits = nil
-        restoredFromBits = nil
+        rateBeforeFall = nil
+        failingSinceNS = nil
     }
 
     /// The burst-budget window B = min(2/fps, 25 ms) in ns, shared with
@@ -962,6 +1028,10 @@ public final class RateEstimator {
     /// The median of the fresh honest votes. Nil when none exist (a fall
     /// is then bounded multiplicative).
     private var honestAnchorRate: Double? {
+        if let fitted = trainFit.rate {
+            return fitted < Double(rateBitsPerSecond)
+                * (1 - Self.censoredSampleMarginFraction) ? fitted : nil
+        }
         guard !recentHonestDeliveries.isEmpty else { return nil }
         let sorted = recentHonestDeliveries.map(\.rate).sorted()
         return sorted[sorted.count / 2]
@@ -993,19 +1063,14 @@ public final class RateEstimator {
         lossWindow.removeAll {
             now &- $0.at > Self.lossWindowNS
         }
-        postFecWindow.removeAll {
-            now &- $0.at > Self.lossWindowNS
-        }
-        for (key, at) in recentNackShards where now &- at > Self.lossWindowNS {
-            recentNackShards.removeValue(forKey: key)
-        }
-        for (frame, arrived) in arrivedShards
-        where now &- arrived.at > Self.lossWindowNS {
-            arrivedShards.removeValue(forKey: frame)
+        for (frame, book) in frameBooks
+        where now &- book.at > Self.lossWindowNS {
+            frameBooks.removeValue(forKey: frame)
         }
         recentHonestDeliveries.removeAll {
             now &- $0.at > Self.honestVoteWindowNS
         }
+        trainFit.expire(now: now)
         recentRawDeliveries.removeAll {
             now &- $0.at > Self.sampleWindowNS
         }
@@ -1020,7 +1085,7 @@ public final class RateEstimator {
     /// Returns what the report added net of late arrivals.
     private func absorbChannelLedgers(
         _ report: FeedbackReport, now: UInt64
-    ) -> (missing: Int, received: Int) {
+    ) -> Int {
         var newMissing = 0
         var newReceived = 0
         var videoAttempted = 0
@@ -1053,7 +1118,7 @@ public final class RateEstimator {
                 videoAttempted: videoAttempted
             ))
         }
-        return (newMissing, newReceived)
+        return newMissing
     }
 
     /// Cancels up to `missing` video gaps against host-drop credits,
@@ -1072,11 +1137,9 @@ public final class RateEstimator {
         return redeemed
     }
 
-    /// Counts the report's NACK section into the post-FEC window:
-    /// distinct (frame, shard) pairs, deduped across reports inside the
-    /// window (a re-NACK is the client insisting, not new loss).
-    /// Frames in `recusedFrames` contribute nothing: their NACKs measure
-    /// our drain speed, not the path.
+    /// Enters the report's NACK section in the frame books and returns how
+    /// many more shards it made lost. Frames in `recusedFrames` contribute
+    /// nothing: their NACKs measure our drain speed, not the path.
     private func absorbNacks(
         _ report: FeedbackReport, recusedFrames: Set<UInt32>, now: UInt64
     ) -> Int {
@@ -1086,65 +1149,50 @@ public final class RateEstimator {
                 stats.nackShardsRecused += nack.missingShards.count
                 continue
             }
-            var fresh = 0
-            let arrived = arrivedShards[nack.frame.rawValue]
-            let lost = nack.missingShards.filter {
-                arrived?.shards.contains($0) != true
+            var book = frameBooks[nack.frame.rawValue] ?? FrameBook(at: now)
+            let before = book.lost
+            for shard in nack.missingShards
+            where book.asked.insert(shard).inserted
+                && book.arrived.contains(shard) {
+                stats.nackShardsLate += 1
             }
-            stats.nackShardsLate += nack.missingShards.count - lost.count
-            if let arrived, lost.count < nack.missingShards.count,
-               lost.count <= arrived.parityShards {
-                continue
-            }
-            for shard in lost {
-                let key = Self.nackKey(nack.frame.rawValue, shard)
-                if recentNackShards[key] == nil { fresh += 1 }
-                recentNackShards[key] = now
-            }
-            if fresh > 0 {
-                postFecWindow.append(PostFecSample(
-                    at: now, frame: nack.frame.rawValue, shardCount: fresh))
-                total += fresh
-            }
+            book.at = now
+            book.askedAt = book.askedAt ?? now
+            frameBooks[nack.frame.rawValue] = book
+            total += book.lost - before
         }
         stats.nackShardsCounted += total
         return total
     }
 
-    private static func nackKey(_ frame: UInt32, _ shard: UInt8) -> UInt64 {
-        UInt64(frame) << 8 | UInt64(shard)
-    }
-
-    /// An original shard arrived. If the client had asked for it, it was
-    /// late, not lost; and once its frame is missing no more than its
-    /// parity, FEC completed the frame and none of its asks were loss.
+    /// An original shard arrived. If the client asked for it, before or
+    /// after, it was late, not lost.
     private func absorbArrivedShard(
         frame: UInt32, shard: SentShard, now: UInt64
     ) {
-        arrivedShards[
-            frame, default: (now, [], shard.parityShards)
-        ].shards.insert(shard.index)
-        arrivedShards[frame]?.at = now
-        guard recentNackShards.removeValue(
-            forKey: Self.nackKey(frame, shard.index)) != nil,
-            let asked = postFecWindow.lastIndex(where: {
-                $0.frame == frame && $0.shardCount > 0
-            })
-        else { return }
-        postFecWindow[asked].shardCount -= 1
-        stats.nackShardsLate += 1
-        let missing = postFecWindow.reduce(0) {
-            $0 + ($1.frame == frame ? $1.shardCount : 0)
+        var book = frameBooks.removeValue(forKey: frame) ?? FrameBook(at: now)
+        book.at = now
+        book.parityShards = shard.parityShards
+        if book.arrived.insert(shard.index).inserted,
+           book.asked.contains(shard.index) {
+            stats.nackShardsLate += 1
         }
-        if missing <= shard.parityShards {
-            postFecWindow.removeAll { $0.frame == frame }
-        }
+        frameBooks[frame] = book
     }
 
     private func currentLossFraction() -> Double {
+        lossFraction(after: nil)
+    }
+
+    /// The loss no fall has answered yet.
+    private func lossSinceLastFall() -> Double {
+        lossFraction(after: lastDownshiftAt)
+    }
+
+    private func lossFraction(after start: UInt64?) -> Double {
         var missing = 0
         var received = 0
-        for sample in lossWindow {
+        for sample in lossWindow where start.map({ sample.at > $0 }) ?? true {
             missing += sample.missing
             received += sample.received
         }
@@ -1158,8 +1206,12 @@ public final class RateEstimator {
     /// NACKed shards over video datagrams attempted, both windowed.
     /// With no attempt evidence the fraction is unknown and reads 0: a
     /// NACK alone is no denominator. It saturates at 1.
-    private func currentPostFecLossFraction() -> Double {
-        let nacked = postFecWindow.reduce(0) { $0 + $1.shardCount }
+    private func currentPostFecLossFraction(now: UInt64) -> Double {
+        let nacked = frameBooks.values.reduce(0) {
+            guard let askedAt = $1.askedAt,
+                  now &- askedAt <= Self.lossWindowNS else { return $0 }
+            return $0 + $1.lost
+        }
         guard nacked > 0 else { return 0 }
         let attempted = lossWindow.reduce(0) { $0 + $1.videoAttempted }
         guard attempted > 0 else { return 0 }
@@ -1253,9 +1305,32 @@ public final class RateEstimator {
             let rate = Double(bytes) * 8 / spanSeconds
             lastDeliveryRate = rate
             lastDeliveryAt = now
-            // Only FULL trains vote or touch the belief: micro-trains
-            // measure their own pacing. Short trains still feed the
-            // windowed max (×0.5) and evidence freshness.
+            // Any train may RAISE the belief, capped at its pace: arriving
+            // faster than we sent is queue compression, proving only that
+            // the path carried our pace. Where the air shapes trains, one
+            // can land close together by chance and proves nothing; many
+            // of them together do. The first of all has nothing to doubt.
+            let pace = Double(paceBits > 0 ? paceBits : rateBitsPerSecond)
+            if rate >= pace * Self.releasedTogetherFactor
+                || zip(train, train.dropFirst()).contains(where: {
+                    $0.arrivalMicros > $1.arrivalMicros
+                }) { shapedAt = now }
+            let shaped = pathIsShaped(now: now)
+            if shaped {
+                trainFit.add(
+                    train.lazy.map { ($0.bytes, $0.sendNS, $0.arrivalMicros) },
+                    frame: train.first?.deliveryFrame, gapNS: gapNS, now: now)
+            } else {
+                trainFit.removeAll()
+            }
+            let proven = min(
+                shaped && beliefBits != nil ? trainFit.rate ?? 0 : rate, pace)
+            if proven > beliefBits ?? 0 {
+                beliefBits = proven
+                stats.beliefRaises += 1
+            }
+            // Only FULL trains vote against it: a few datagrams measure
+            // their own pacing.
             if train.count >= Self.minTrainPackets {
                 recentRawDeliveries.append((at: now, rate: rate))
                 if recentRawDeliveries.count > Self.overuseAnchorSampleCount {
@@ -1265,32 +1340,16 @@ public final class RateEstimator {
                 // drain must not inherit the drain's super-rate sample.
                 lastFullTrainRate = rate
                 lastFullTrainAt = now
-                // Invariant 1: judged against the train's MAX recorded
+                // Judged against the train's MAX recorded
                 // pace, the conservative side across a rate move.
-                let pace = Double(
-                    paceBits > 0 ? paceBits : rateBitsPerSecond
-                )
                 let honest = rate
                     < pace * (1 - Self.censoredSampleMarginFraction)
                 if honest {
                     let sendSpan = lastSend - firstSend
-                    // See `stretchGapDominanceFraction`: a hole-
-                    // dominated train keeps its other roles, no vote.
-                    let arrivals = train.map(\.arrivalMicros).sorted()
-                    var maxGap: UInt64 = 0
-                    for i in 1..<arrivals.count {
-                        maxGap = Swift.max(
-                            maxGap, arrivals[i] - arrivals[i - 1])
-                    }
-                    let span = arrivals.last! - arrivals.first!
-                    let holeDominated = Double(maxGap)
-                        > Self.stretchGapDominanceFraction * Double(span)
                     if sendSpan < Self.honestMinSendSpanNS {
                         // One sendmmsg/pacer microburst shows receiver
                         // serialization, not sustained capacity.
                         stats.burstGeometryTrainsRecused += 1
-                    } else if holeDominated {
-                        stats.stretchedTrainsRecused += 1
                     } else {
                         stats.honestSamples += 1
                         recentHonestDeliveries.append((at: now, rate: rate))
@@ -1303,21 +1362,6 @@ public final class RateEstimator {
                     // Censored (≈ our pace) or compressed (a drain):
                     // either way it can only prove capacity ≥ itself.
                     stats.censoredSamples += 1
-                    if rate >= pace * Self.stallBurstRateFactor {
-                        // A COMPRESSED drain: a hole just closed, so
-                        // every earlier stretched reading measured the
-                        // hole, not the path. Purge those votes.
-                        recentHonestDeliveries.removeAll()
-                    }
-                }
-                // Any full train may RAISE the belief, capped at its
-                // pace: arriving faster than we sent is queue
-                // compression, proving only that the path carried our
-                // pace.
-                let sustainable = min(rate, pace)
-                if beliefBits.map({ sustainable > $0 }) ?? true {
-                    beliefBits = sustainable
-                    stats.beliefRaises += 1
                 }
             }
             stats.deliverySamples += 1
@@ -1371,7 +1415,6 @@ public final class RateEstimator {
             // path), but nothing new fires.
             return false
         }
-        var worstInflation: Int64 = 0
         var haveBaseline = false
         var perChannel: [UInt8: DelaySample] = [:]
         for sample in matched {
@@ -1408,9 +1451,8 @@ public final class RateEstimator {
             haveBaseline = true
             let floor = delayFloor(channel: channel, now: now)
                 ?? report.minDelayMicros
-            let inflation = saturatingDifference(
-                floor, min(baseline, floor))
-            worstInflation = max(worstInflation, inflation)
+            channelInflation[channel] = (at: now, micros: saturatingDifference(
+                floor, min(baseline, floor)))
         }
         guard haveBaseline else {
             queuingDelayMicroseconds = 0
@@ -1418,24 +1460,25 @@ public final class RateEstimator {
             inflatedStreakSinceNS = nil
             return false
         }
+        // A report that names one channel does not silence another heard
+        // from a moment ago.
+        let worstInflation = channelInflation.values.reduce(0) {
+            now &- $1.at < Self.delayFloorSpanNS ? max($0, $1.micros) : $0
+        }
         queuingDelayMicroseconds = worstInflation
         if worstInflation > Self.overuseThresholdMicroseconds {
             if consecutiveInflatedReports == 0 {
                 openInflatedStreak(at: worstInflation, now: now)
             } else {
                 let peak = inflatedStreakPeakMicros ?? worstInflation
-                let drained = worstInflation <= peak / 2
+                let drained = worstInflation <= peak * 3 / 4
                     && peak - worstInflation
                         >= Self.overuseThresholdMicroseconds
-                drainedStreakReports = drained ? drainedStreakReports + 1 : 0
-                if drainedStreakReports >= Self.drainCorroborationReports {
-                    // The queue fell to half its peak on consecutive
-                    // reports: the path is outrunning what we offer, so
-                    // the pressure this streak measured is spent. Its
-                    // honest votes were taken inside the hole; a real
-                    // standing queue must persist again, from here, to
-                    // move the rate.
-                    recentHonestDeliveries.removeAll()
+                if drained {
+                    // The queue is draining: the path is outrunning what
+                    // we offer, so the pressure this streak measured is
+                    // spent. A real standing queue must persist again,
+                    // from here, to move the rate.
                     openInflatedStreak(at: worstInflation, now: now)
                     stats.drainRestarts += 1
                 } else {
@@ -1446,11 +1489,16 @@ public final class RateEstimator {
             return true
         }
         consecutiveInflatedReports = 0
-        drainedStreakReports = 0
         inflatedStreakStartMicros = nil
         inflatedStreakPeakMicros = nil
         inflatedStreakSinceNS = nil
         return false
+    }
+
+    /// A radio is holding, reordering or clumping the trains: no one of them
+    /// measures the path.
+    private func pathIsShaped(now: UInt64) -> Bool {
+        shapedAt.map { now &- $0 <= Self.shapedMemoryNS } ?? false
     }
 
     /// The channel's minimum delay over its latest reports, back to where
@@ -1468,12 +1516,14 @@ public final class RateEstimator {
         return floor
     }
 
-    /// Starts invariant 2's persistence clock at this report.
+    /// Starts the standing queue's clock at this report. What trains said
+    /// before it says nothing about it.
     private func openInflatedStreak(at inflation: Int64, now: UInt64) {
         inflatedStreakStartMicros = inflation
         inflatedStreakPeakMicros = inflation
         inflatedStreakSinceNS = now
-        drainedStreakReports = 0
+        recentHonestDeliveries.removeAll()
+        trainFit.removeAll()
     }
 
     /// Climb needs a delivery train inside `upshiftEvidenceWindowNS`.
@@ -1489,179 +1539,70 @@ public final class RateEstimator {
 
     private func applyControlLaw(
         overuse: Bool,
+        loss: LossVerdict,
         lossFraction: Double,
         postFecLossFraction: Double,
         pacerBacklogBytes: Int,
         now: UInt64
     ) -> RateEstimatorVerdict.Change? {
-        let downshiftAllowed = lastDownshiftAt.map {
-            now &- $0 >= Self.downshiftMinIntervalNS
-        } ?? true
-        let deliveryFresh = hasFreshDeliveryEvidence(now: now)
         let backlogFloorBytes = max(1, Int(
             Double(rateBitsPerSecond)
                 * Double(Self.selfReferenceBacklogWindowNS) / 8e9
         ))
         let backlogStanding = pacerBacklogBytes >= backlogFloorBytes
-        if restoredFromBits != nil, let beliefBits,
-           beliefBits * Self.probeHeadroomFactor
-               >= Double(rateBitsPerSecond) {
-            restoredFromBits = nil
-        }
-        // A restored rate is unproven: the first trouble undoes it — no
-        // persistence, no FEC hold band, no sparse-evidence freeze (the
-        // undo is one bounded step, not a ratchet).
-        let restored = restoredFromBits != nil
-        let fallEvidence = deliveryFresh || backlogStanding || restored
 
-        if overuse, downshiftAllowed {
-            // THE HONESTY LAW. The verdict decided WHEN; this decides
-            // WHETHER and WHERE, from what a censored sender cannot
-            // fake. EXECUTE on instant corroboration, or on persisted
-            // pressure that is not purely self-explaining: a grown
-            // queue, a fresh honest median under the belief, or no
-            // standing backlog all testify; standing backlog with only
-            // censored samples is us measuring ourselves.
-            let anchor = overuseAnchorRate.map(Int.init)
-            let queueGrew = inflatedStreakStartMicros.map {
-                saturatingDifference(queuingDelayMicroseconds ?? 0, $0)
-                    >= Self.overuseThresholdMicroseconds
-            } ?? false
-            let honestMedian = honestAnchorRate
-            let belief = beliefBits ?? Double(rateBitsPerSecond)
-            let honestLow = honestMedian.map { $0 < belief } ?? false
-            let selfExplaining = backlogStanding && honestMedian == nil
-            // Instant corroboration: pre-FEC loss past the clean band,
-            // or post-FEC past rung 3. Milder post-FEC waits for
-            // persistence: a closed hole echoes a percent or two of
-            // NACKs for frames that already drained.
-            let instant = lossFraction >= Self.lossCleanThreshold
-                || postFecLossFraction > Self.postFecDownshiftThreshold
-            let persisted = restored
-                || now &- (inflatedStreakSinceNS ?? now)
-                    >= Self.beliefDemotionSustainNS
-            let wouldFall = instant
-                || (persisted && (queueGrew || honestLow || !selfExplaining))
-
-            if wouldFall, !fallEvidence {
-                // No recent train and no standing backlog: keepalive
-                // cannot move the rate. Overuse still blocks rises.
+        let fallAllowed = lastDownshiftAt.map {
+            now &- $0 >= Self.downshiftMinIntervalNS
+        } ?? true
+        if fallAllowed, let reason = reasonToFall(
+            overuse: overuse, loss: loss, lossFraction: lossFraction,
+            backlogStanding: backlogStanding, now: now) {
+            // No recent train and no standing backlog: keepalive cannot
+            // move the rate.
+            guard hasFreshDeliveryEvidence(now: now) || backlogStanding
+            else {
                 stats.sparseEvidenceHolds += 1
                 lastAdjustAt = now
                 return nil
-            } else if wouldFall {
-                // The fall executes against the belief. Invariant 2: a
-                // fresh honest median below it demotes it, so the fall
-                // lands on measured delivery; with no honest evidence
-                // the fall is bounded multiplicative.
-                let demoted: Double
-                if let honestMedian, honestLow {
-                    demoted = honestMedian
-                    beliefBits = honestMedian
-                    stats.beliefDemotions += 1
-                } else {
-                    demoted = belief
-                }
-                lastOveruseFall = OveruseFallForensics(
-                    anchorBitsPerSecond: anchor,
-                    rateBeforeBitsPerSecond: rateBitsPerSecond,
-                    streakPeakMicroseconds: inflatedStreakPeakMicros,
-                    streakStartMicroseconds: inflatedStreakStartMicros,
-                    queuingDelayMicroseconds: queuingDelayMicroseconds,
-                    pacerBacklogBytes: pacerBacklogBytes,
-                    lastFullTrainBitsPerSecond:
-                        lastFullTrainRate.map(Int.init),
-                    lastFullTrainAgeNS:
-                        lastFullTrainAt.map { now &- $0 },
+            }
+            let rate = Double(rateBitsPerSecond)
+            let target: Double
+            switch reason {
+            case .overuse:
+                let belief = demoteBelief(now: now)
+                noteOveruseFall(
+                    belief: belief, pacerBacklogBytes: pacerBacklogBytes,
                     lossFraction: lossFraction,
-                    postFecLossFraction: postFecLossFraction,
-                    capacityBeliefBitsPerSecond: Int(demoted),
-                    honestAnchorBitsPerSecond: honestMedian.map(Int.init),
-                    streakAgeNS: inflatedStreakSinceNS.map { now &- $0 }
-                )
-                // A fall while probing ABOVE the belief it held, inside
-                // the demoted belief's headroom band, is a failed probe:
-                // arm the cadence. A fall from at or below the belief (the
-                // rate was only using capacity it had proven) or a crash
-                // located no wall.
-                let bandFloor = demoted / Self.probeHeadroomFactor
-                let probing = Double(rateBitsPerSecond) > belief
-                let crash = demoted
-                    < Double(rateBitsPerSecond) * Self.crashDemotionFraction
-                if probing, Double(rateBitsPerSecond) >= bandFloor, !crash {
-                    cadenceHoldUntilNS = now &+ Self.probeCadenceNS
-                    cadenceBandFloorBits = bandFloor
-                }
-                executeFall(to: clamp(min(
-                    Int(demoted * Self.downshiftFactor),
-                    Int(Double(rateBitsPerSecond) * Self.downshiftFactor)
-                )), armsRecoveryTarget: true, now: now)
-                return .overuse
-            } else if persisted {
-                // Self-explaining persisted pressure: held. Overuse
-                // still blocks rises; the fall limiter stays free.
-                stats.selfReferenceHolds += 1
-            } else {
-                // Withheld awaiting persistence; booked as a stall hold
-                // when fresh drain evidence sits inside a bounded hole.
-                let holePeak = inflatedStreakPeakMicros ?? Int64.max
-                let drainFresh = lastFullTrainAt.map {
-                    now &- $0 <= Self.stallEvidenceWindowNS
+                    postFecLossFraction: postFecLossFraction, now: now)
+                target = min(belief, rate) * Self.downshiftFactor
+                rateBeforeFall = max(rateBeforeFall ?? 0, rate)
+            case .loss:
+                // Half the loss at first: a link we overran stops losing
+                // within a few such falls. Loss that outlasts them is the
+                // path's, so then the rate falls to the share that arrives.
+                let outlasted = failingSinceNS.map {
+                    now &- $0 >= Self.lossOutlastsFallsNS
                 } ?? false
-                let drainOutranPace = drainFresh
-                    && (lastFullTrainRate ?? 0)
-                        >= Double(rateBitsPerSecond)
-                        * Self.stallBurstRateFactor
-                if drainOutranPace,
-                   holePeak <= Self.stallGapCeilingMicroseconds {
-                    stats.stallHolds += 1
-                } else {
-                    stats.fallDeferrals += 1
+                target = rate * (1 - (outlasted
+                    ? lossSinceLastFall() : lossFraction / 2))
+                if outlasted {
+                    rateBeforeFall = max(rateBeforeFall ?? 0, rate)
                 }
+                stats.lossDownshifts += 1
+            case .postFecLoss, .evidence:
+                target = rate * Self.downshiftFactor
+                stats.postFecDownshifts += 1
             }
+            rateBitsPerSecond = clamp(Int(target))
+            lastDownshiftAt = now
+            lastAdjustAt = now
+            stats.downshifts += 1
+            return reason
         }
 
-        if lossFraction > Self.lossDownshiftThreshold
-            || (restored && lossFraction >= Self.lossCleanThreshold),
-           downshiftAllowed {
-            guard fallEvidence else {
-                stats.sparseEvidenceHolds += 1
-                lastAdjustAt = now
-                return nil
-            }
-            // GCC's loss response: rate × (1 − loss/2) — a 20% loss
-            // window falls 10%, a 50% catastrophe falls 25% per beat.
-            executeFall(to: clamp(Int(
-                Double(rateBitsPerSecond) * (1 - lossFraction / 2)
-            )), armsRecoveryTarget: false, now: now)
-            stats.lossDownshifts += 1
-            return .loss
-        }
-
-        if postFecLossFraction > Self.postFecDownshiftThreshold
-            || (restored && postFecLossFraction > Self.postFecCleanThreshold),
-           downshiftAllowed {
-            guard fallEvidence else {
-                stats.sparseEvidenceHolds += 1
-                lastAdjustAt = now
-                return nil
-            }
-            // Rung 3: loss FEC could not absorb, so no hold band.
-            executeFall(to: clamp(Int(
-                Double(rateBitsPerSecond) * Self.downshiftFactor
-            )), armsRecoveryTarget: false, now: now)
-            stats.postFecDownshifts += 1
-            return .postFecLoss
-        }
-
-        // Only the stricter post-FEC clean column updates lastGoodRate;
-        // mild NACK echo may still climb below.
-        if !overuse, lossFraction < Self.lossCleanThreshold,
-           postFecLossFraction <= Self.postFecCleanThreshold {
+        if !overuse, loss == .clean {
             lastGoodRate = rateBitsPerSecond
         }
-
-        if quietRestore(now: now) { return .evidence }
 
         // Rise only on evidence (see the header), toward the PROBE
         // ceiling.
@@ -1670,15 +1611,8 @@ public final class RateEstimator {
                 max(config.floorBitsPerSecond,
                     Int($0 * Self.probeHeadroomFactor)))
         } ?? config.ceilingBitsPerSecond
-        let mildPostFec = postFecLossFraction > Self.postFecCleanThreshold
-            && postFecLossFraction <= Self.postFecDownshiftThreshold
-        let lossClean = lossFraction < Self.lossCleanThreshold
-        let lossCoped = lossClean
-            ? postFecLossFraction <= Self.postFecDownshiftThreshold
-            : lossFraction < Self.lossClimbThreshold
-                && postFecLossFraction <= Self.postFecCleanThreshold
         guard rateBitsPerSecond < probeCeiling,
-              !overuse, lossCoped,
+              !overuse, loss <= .coping,
               let deliveredAt = lastDeliveryAt,
               now &- deliveredAt <= Self.upshiftEvidenceWindowNS,
               lastDownshiftAt.map({
@@ -1698,7 +1632,11 @@ public final class RateEstimator {
         }
         let elapsedSeconds = Double(now &- lastAdjustAt) / 1e9
         guard elapsedSeconds > 0 else { return nil }
-        let recoveryTarget = lossClean ? activeRecoveryTarget(now: now) : nil
+        if let before = rateBeforeFall, Double(rateBitsPerSecond)
+            >= before * Self.recoveryTargetFraction {
+            rateBeforeFall = nil
+        }
+        let recoveryTarget = loss < .coping ? rateBeforeFall : nil
         let gain = recoveryTarget == nil
             ? Self.upshiftPerSecond : Self.recoveryUpshiftPerSecond
         let factor = 1 + gain * min(elapsedSeconds, 1)
@@ -1707,7 +1645,6 @@ public final class RateEstimator {
             // The recovery budget returns to the pre-fall rate, never
             // past it; above it the ordinary probe resumes.
             wanted = min(wanted, Int(recoveryTarget))
-            recoveryClimbStarted = true
             stats.recoveryUpshifts += 1
         }
         if wanted > probeCeiling, probeCeiling < config.ceilingBitsPerSecond {
@@ -1716,100 +1653,95 @@ public final class RateEstimator {
         rateBitsPerSecond = clamp(min(wanted, probeCeiling))
         lastAdjustAt = now
         stats.upshifts += 1
-        if mildPostFec { stats.upshiftsUnderMildPostFec += 1 }
+        if loss == .echo { stats.upshiftsUnderMildPostFec += 1 }
         return .evidence
     }
 
-    /// Every executing fall lands here. A fall that undoes a quiet
-    /// restore lands no higher than the rate the restore lifted and arms
-    /// no recovery climb; its target survives only while the screen is
-    /// still quiet (no full train judged the restore), so a clean stretch
-    /// may try again. Any other fall remembers the rate it left behind.
-    private func executeFall(
-        to rate: Int, armsRecoveryTarget: Bool, now: UInt64
-    ) {
-        if let restoredFromBits {
-            self.restoredFromBits = nil
-            stats.quietRestoreWithdrawals += 1
-            if lastFullTrainAt.map({
-                now &- $0 < Self.quietRestoreCleanNS
-            }) ?? false {
-                restoreTargetBits = nil
+    /// Why the rate should fall on this report, or nil. A standing queue
+    /// speaks first, then loss.
+    private func reasonToFall(
+        overuse: Bool, loss: LossVerdict, lossFraction: Double,
+        backlogStanding: Bool, now: UInt64
+    ) -> RateEstimatorVerdict.Change? {
+        if overuse {
+            // Ask for what a censored sender cannot fake. Loss
+            // corroborates at once, but for an echo: a hole that just
+            // closed leaves a percent or two of NACKs for frames that
+            // already drained. Otherwise the pressure must persist, and a
+            // queue that grew or an outage speaks for itself. Flat delay
+            // does not where the air shapes the trains (a longer route
+            // looks the same), nor under standing backlog with only
+            // censored samples (us measuring ourselves).
+            let persisted = now &- (inflatedStreakSinceNS ?? now)
+                    >= Self.beliefDemotionSustainNS
+            let queueGrew = inflatedStreakStartMicros.map {
+                saturatingDifference(queuingDelayMicroseconds ?? 0, $0)
+                    >= Self.overuseThresholdMicroseconds
+            } ?? false
+            let selfExplaining = pathIsShaped(now: now)
+                || backlogStanding && honestAnchorRate == nil
+            let outage = queuingDelayMicroseconds ?? 0
+                > Self.flatDelayExcuseMicroseconds
+            if loss >= .coping
+                || persisted && (queueGrew || outage || !selfExplaining) {
+                return .overuse
             }
-            noteFallForRecovery(from: rateBitsPerSecond, now: now,
-                                armsTarget: false)
-            rateBitsPerSecond = min(rate, clamp(Int(restoredFromBits)))
-        } else {
-            restoreTargetBits = max(
-                restoreTargetBits ?? 0, Double(rateBitsPerSecond))
-            noteFallForRecovery(from: rateBitsPerSecond, now: now,
-                                armsTarget: armsRecoveryTarget)
-            rateBitsPerSecond = rate
+            if persisted {
+                stats.selfReferenceHolds += 1
+            } else {
+                stats.fallDeferrals += 1
+            }
         }
-        lastDownshiftAt = now
-        lastAdjustAt = now
-        stats.downshifts += 1
+        guard loss == .failing else { return nil }
+        return lossFraction > Self.lossDownshiftThreshold
+            ? .loss : .postFecLoss
     }
 
-    /// The QUIET RESTORE (see `quietRestoreCleanNS`): the rate jumps back
-    /// to the restore target once the path has run clean on enough real
-    /// traffic, no full train could prove it, and no failed probe's
-    /// cadence says a wall stands below. The rate is then unproven until
-    /// the belief catches up. Returns true when it fired.
-    private func quietRestore(now: UInt64) -> Bool {
-        guard restoredFromBits == nil,
-              let target = restoreTargetBits else { return false }
-        guard Double(rateBitsPerSecond)
-                < target * Self.recoveryTargetFraction else {
-            restoreTargetBits = nil
-            return false
+    /// The belief an overuse fall answers to: a fresh honest median below
+    /// it demotes it, so the fall lands on measured delivery; with no honest
+    /// evidence the fall is bounded multiplicative.
+    ///
+    /// A fall while probing ABOVE the belief it held, inside the demoted
+    /// belief's headroom band, is a failed probe and arms the cadence. A
+    /// fall from at or below the belief (the rate was only using capacity it
+    /// had proven) or a crash located no wall.
+    private func demoteBelief(now: UInt64) -> Double {
+        let rate = Double(rateBitsPerSecond)
+        let held = beliefBits ?? rate
+        var belief = held
+        if let honest = honestAnchorRate, honest < held {
+            belief = honest
+            beliefBits = honest
+            stats.beliefDemotions += 1
         }
-        let trainsSilent = lastFullTrainAt.map {
-            now &- $0 >= Self.quietRestoreCleanNS
-        } ?? true
-        guard trainsSilent,
-              now &- cleanSinceNS >= Self.quietRestoreCleanNS,
-              cleanDatagrams >= Self.quietRestoreEvidenceDatagrams,
-              now >= cadenceHoldUntilNS
-        else { return false }
-        restoredFromBits = Double(rateBitsPerSecond)
-        rateBitsPerSecond = clamp(Int(target))
-        lastAdjustAt = now
-        stats.upshifts += 1
-        stats.quietRestores += 1
-        return true
+        let bandFloor = belief / Self.probeHeadroomFactor
+        if rate > held, rate >= bandFloor,
+           belief >= rate * Self.crashDemotionFraction {
+            cadenceHoldUntilNS = now &+ Self.probeCadenceNS
+            cadenceBandFloorBits = bandFloor
+        }
+        return belief
     }
 
-    /// Every executing fall passes through here. A fall after the
-    /// recovery climb began means the path pushed back: the target is
-    /// dropped. Otherwise an overuse fall arms (or keeps) the target at
-    /// the highest pre-fall rate of the episode.
-    private func noteFallForRecovery(
-        from rateBefore: Int, now: UInt64, armsTarget: Bool
+    /// Keeps the evidence an overuse fall answered to, for the log.
+    private func noteOveruseFall(
+        belief: Double, pacerBacklogBytes: Int, lossFraction: Double,
+        postFecLossFraction: Double, now: UInt64
     ) {
-        if recoveryClimbStarted {
-            recoveryTargetBits = nil
-            recoveryClimbStarted = false
-            return
-        }
-        guard armsTarget else { return }
-        let alive = activeRecoveryTarget(now: now) ?? 0
-        recoveryTargetBits = max(alive, Double(rateBefore))
-        recoveryTargetUntilNS = now &+ Self.recoveryTargetWindowNS
-    }
-
-    /// The live recovery target, or nil (none armed, expired, or the
-    /// rate is back within `recoveryTargetFraction` of it — which
-    /// retires it).
-    private func activeRecoveryTarget(now: UInt64) -> Double? {
-        guard let target = recoveryTargetBits else { return nil }
-        if now >= recoveryTargetUntilNS
-            || Double(rateBitsPerSecond) >= target * Self.recoveryTargetFraction {
-            recoveryTargetBits = nil
-            recoveryClimbStarted = false
-            return nil
-        }
-        return target
+        lastOveruseFall = OveruseFallForensics(
+            anchorBitsPerSecond: overuseAnchorRate.map(Int.init),
+            rateBeforeBitsPerSecond: rateBitsPerSecond,
+            streakPeakMicroseconds: inflatedStreakPeakMicros,
+            streakStartMicroseconds: inflatedStreakStartMicros,
+            queuingDelayMicroseconds: queuingDelayMicroseconds,
+            pacerBacklogBytes: pacerBacklogBytes,
+            lastFullTrainBitsPerSecond: lastFullTrainRate.map(Int.init),
+            lastFullTrainAgeNS: lastFullTrainAt.map { now &- $0 },
+            lossFraction: lossFraction,
+            postFecLossFraction: postFecLossFraction,
+            capacityBeliefBitsPerSecond: Int(belief),
+            honestAnchorBitsPerSecond: honestAnchorRate.map(Int.init),
+            streakAgeNS: inflatedStreakSinceNS.map { now &- $0 })
     }
 
     /// The FEC regime step law (see the header). Returns the new regime
@@ -1817,7 +1749,7 @@ public final class RateEstimator {
     private func stepRegime(
         postFecLossFraction: Double, sawNacks: Bool, now: UInt64
     ) -> FecRegime? {
-        if sawNacks || postFecLossFraction >= Self.postFecCleanThreshold {
+        if sawNacks || postFecLossFraction > Self.postFecCleanThreshold {
             lastPostFecEvidenceAt = now
         }
         switch fecRegime {
@@ -1831,7 +1763,7 @@ public final class RateEstimator {
             // Every fresh NACK re-anchors the step-down hold.
             guard let lastEvidence = lastPostFecEvidenceAt,
                   now &- lastEvidence >= Self.regimeStepDownHoldNS,
-                  postFecLossFraction < Self.postFecCleanThreshold
+                  postFecLossFraction <= Self.postFecCleanThreshold
             else { return nil }
             fecRegime = .clean
             stats.regimeSteps += 1

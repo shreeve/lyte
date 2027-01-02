@@ -761,7 +761,7 @@ final class NackRepairGateTests: XCTestCase {
         )
 
         func report(
-            received: UInt32, nackFrame: UInt32? = nil,
+            sent: UInt32, nackFrame: UInt32? = nil,
             shards: [UInt8] = [], clientMicros: UInt64
         ) throws -> FeedbackReport {
             var nacks: [FeedbackReport.NackEntry] = []
@@ -771,23 +771,26 @@ final class NackRepairGateTests: XCTestCase {
                     missingShards: shards
                 )]
             }
+            // The five shards asked for never come.
+            let missing: UInt32 = sent > 100 ? 5 : 0
             return FeedbackReport(
                 clientTimestamp: ClientTimestamp(microseconds: clientMicros),
-                channels: videoLedger(received: received),
+                channels: videoLedger(
+                    received: sent - missing, missing: missing),
                 nacks: nacks
             )
         }
 
         // Seed the cumulative ledger (first report contributes nothing).
         _ = estimator.ingest(
-            try report(received: 100, clientMicros: 100_000),
+            try report(sent: 100, clientMicros: 100_000),
             now: 100 * Self.ms, inRecovery: false
         )
         // 100 more video datagrams attempted; 5 of them NACKed
         // post-FEC = 5% — over rung 3's 2%. Standing backlog stands
         // in for fall evidence (no dispersion trains in this pin).
         let verdict = estimator.ingest(
-            try report(received: 200, nackFrame: 7,
+            try report(sent: 200, nackFrame: 7,
                        shards: [0, 1, 2, 3, 4], clientMicros: 200_000),
             now: 200 * Self.ms, inRecovery: false,
             pacerBacklogBytes: 40_000
@@ -807,7 +810,7 @@ final class NackRepairGateTests: XCTestCase {
         // The same shards re-NACKed inside the window count once, and
         // the regime step does not repeat.
         let again = estimator.ingest(
-            try report(received: 300, nackFrame: 7,
+            try report(sent: 300, nackFrame: 7,
                        shards: [0, 1, 2, 3, 4], clientMicros: 250_000),
             now: 250 * Self.ms, inRecovery: false
         )
@@ -818,11 +821,11 @@ final class NackRepairGateTests: XCTestCase {
         // Clean reports until the window empties and the hold passes:
         // the regime steps back down.
         var stepDown: FecRegime?
-        var received: UInt32 = 300
+        var sent: UInt32 = 300
         for beat in 1...70 {
-            received += 100
+            sent += 100
             let v = estimator.ingest(
-                try report(received: received,
+                try report(sent: sent,
                            clientMicros: UInt64(250_000 + beat * 100_000)),
                 now: (250 + UInt64(beat) * 100) * Self.ms,
                 inRecovery: false
@@ -910,7 +913,7 @@ final class NackRepairGateTests: XCTestCase {
         now += 25 * Self.ms
         let events = try feed(session, report: FeedbackReport(
             clientTimestamp: ClientTimestamp(microseconds: now / 1_000),
-            channels: videoLedger(received: 200),
+            channels: videoLedger(received: 195, missing: 5),
             nacks: [try FeedbackReport.NackEntry(
                 frame: FrameNumber(rawValue: 900),
                 missingShards: [0, 1, 2, 3, 4]

@@ -1,4 +1,5 @@
 import HostWire
+import LyteCore
 import LyteClientTestKit
 import LyteTransport
 import LyteWire
@@ -17,8 +18,21 @@ struct SimulatedPath {
     var name: String
     var phases: [Phase]
     var seconds: Double
-    /// What the picture asks for, at the encoder, when nothing limits it.
+    /// What the picture asks for, at the encoder, when nothing limits it,
+    /// until `scenes` says otherwise.
     var demandBitsPerSecond: Int
+    /// Later demands, each from its own instant (seconds) on.
+    var scenes: [(start: Double, demand: Int)]
+    /// When the radio is off its channel, in µs: it holds every datagram
+    /// both ways, and lets them go in one burst when it returns.
+    var radioHoles: [Range<UInt64>]
+    /// How often the access point gets the air, in µs, give or take a
+    /// quarter: what the link delivered since the last turn goes out as one
+    /// aggregate at the air's speed. Zero: no radio.
+    var airTurnMicros: UInt64
+    /// How long the host's sender rests after each send, in µs: all the
+    /// pacer allowed meanwhile leaves in one `sendmmsg`.
+    var senderTurnMicros: UInt64
     /// The rate a good session holds here, and the instant (seconds) from
     /// which `PathOutcome.secondsToHold` counts.
     var goalBitsPerSecond: Int
@@ -27,7 +41,9 @@ struct SimulatedPath {
     init(
         _ name: String, _ phases: [(Double, SimNetConfig)],
         seconds: Double = 32, demand: Int = 12_000_000,
-        goal: Int = 10_000_000, judgedFrom: Double? = nil
+        goal: Int = 10_000_000, judgedFrom: Double? = nil,
+        scenes: [(Double, Int)] = [], radioHoles: [Range<UInt64>] = [],
+        airTurn: UInt64 = 0, senderTurn: UInt64 = 0
     ) {
         self.name = name
         self.phases = phases.map { Phase(start: $0.0, config: $0.1) }
@@ -35,6 +51,14 @@ struct SimulatedPath {
         demandBitsPerSecond = demand
         goalBitsPerSecond = goal
         self.judgedFrom = judgedFrom ?? phases.last!.0
+        self.scenes = scenes.map { (start: $0.0, demand: $0.1) }
+        self.radioHoles = radioHoles
+        airTurnMicros = airTurn
+        senderTurnMicros = senderTurn
+    }
+
+    func demand(at seconds: Double) -> Int {
+        scenes.last { $0.start <= seconds }?.demand ?? demandBitsPerSecond
     }
 }
 
@@ -131,6 +155,56 @@ struct PathOutcome {
         """
 }
 
+/// One direction of a radio: datagrams wait, in order, for the hole to end
+/// or the next turn on the air, then drain at the air's speed.
+private struct Radio {
+    static let drainBitsPerSecond: UInt64 = 300_000_000
+    var holes: [Range<UInt64>]
+    var turn: UInt64
+    private var nextTurn: UInt64 = 0
+    private var rng: SplitMix64
+    private var freeAt: UInt64 = 0
+    private var held = Deque<SimNet.Delivery>()
+
+    init(holes: [Range<UInt64>], turn: UInt64 = 0, seed: UInt64 = 0) {
+        self.holes = holes
+        self.turn = turn
+        rng = SplitMix64(seed: seed)
+    }
+
+    /// The first instant at or after `arrival` the radio may send.
+    private mutating func opening(after arrival: UInt64) -> UInt64 {
+        if let hole = holes.first(where: { $0.contains(arrival) }) {
+            return hole.upperBound
+        }
+        guard turn > 0 else { return arrival }
+        while nextTurn < arrival {
+            nextTurn += turn * 3 / 4 + rng.next() % (turn / 2)
+        }
+        return nextTurn
+    }
+
+    mutating func pass(_ deliveries: [SimNet.Delivery], upTo now: UInt64)
+        -> [SimNet.Delivery] {
+        guard !holes.isEmpty || turn > 0 else { return deliveries }
+        for var delivery in deliveries {
+            let arrival = delivery.arrivalMicroseconds
+            let start = max(opening(after: arrival), freeAt)
+            if start > arrival {
+                freeAt = start + UInt64(delivery.bytes.count) * 8_000_000
+                    / Self.drainBitsPerSecond
+                delivery.arrivalMicroseconds = freeAt
+            }
+            held.append(delivery)
+        }
+        var due: [SimNet.Delivery] = []
+        while let first = held.first, first.arrivalMicroseconds <= now {
+            due.append(held.removeFirst())
+        }
+        return due
+    }
+}
+
 /// A whole session in virtual time over one `SimulatedPath`: the shipping
 /// host session (estimator, pacer, FEC, repair) and encoder policy, the
 /// real client core (demux, replay window, assembler, NACK policy, feedback
@@ -166,6 +240,9 @@ enum PathSimulation {
                         baseDelayMicroseconds: 2_000,
                         jitterMicroseconds: $0.config.jitterMicroseconds))
             })
+        var down = Radio(
+            holes: path.radioHoles, turn: path.airTurnMicros, seed: seed)
+        var up = Radio(holes: path.radioHoles)
         let vbv = EncoderVbvPolicy(config: EncoderVbvConfig(
             fps: fps, baselineMaxBitsPerSecond: ceilingBitsPerSecond,
             baselineVbvBits:
@@ -183,11 +260,13 @@ enum PathSimulation {
         outcome.encodedBytesPerSecond = Array(
             repeating: 0, count: Int(path.seconds.rounded(.up)))
 
+        var t: UInt64 = 1_000
+
         /// The picture as the encoder would hand it over: what the scene
         /// asks for, inside the rate cap (a keyframe: inside the HRD).
         func encode(keyframe: Bool) -> [UInt8] {
             let cap = vbv.appliedMaxBitsPerSecond
-            let wanted = path.demandBitsPerSecond / 8 / fps
+            let wanted = path.demand(at: Double(t) / 1e6) / 8 / fps
                 * rng.int(in: 80...120) / 100
             guard keyframe else {
                 let bytes = min(wanted, cap / 8 / fps)
@@ -204,24 +283,30 @@ enum PathSimulation {
                     repeating: 0xAA, count: bytes - opening.count)
         }
 
+        var senderRestsUntil: UInt64 = 0
         func transmit(at instant: UInt64) throws {
+            guard instant >= senderRestsUntil else { return }
             try host.advance(to: instant)
-            for datagram in host.harness.take(where: { _ in true }) {
+            let batch = host.harness.take(where: { _ in true })
+            if !batch.isEmpty {
+                senderRestsUntil = instant + path.senderTurnMicros
+            }
+            for datagram in batch {
                 net.send(from: 1, bytes: datagram.bytes, now: instant)
             }
         }
 
-        var t: UInt64 = 1_000
         while t < end {
             // The host wakes when its pacer asks, not on this loop's grid:
             // a late wake would pace below the rate under test.
-            while let wake = session.nextWake(now: host.nowMicroseconds * 1_000),
-                  (wake + 999) / 1_000 < t {
-                try transmit(at: max(
-                    (wake + 999) / 1_000, host.nowMicroseconds + 1))
+            while let wake = session.nextWake(
+                now: host.nowMicroseconds * 1_000) {
+                let next = max((wake + 999) / 1_000, senderRestsUntil)
+                guard next < t else { break }
+                try transmit(at: max(next, host.nowMicroseconds + 1))
             }
             client.clock.advance(to: t)
-            for delivery in back.deliveries(upTo: t) {
+            for delivery in up.pass(back.deliveries(upTo: t), upTo: t) {
                 try host.absorb(delivery.bytes, clientMicros: t)
             }
             if t >= nextAudioAt {
@@ -259,7 +344,7 @@ enum PathSimulation {
                 }
             }
             try transmit(at: t)
-            for delivery in net.deliveries(upTo: t) {
+            for delivery in down.pass(net.deliveries(upTo: t), upTo: t) {
                 client.absorb(
                     delivery.bytes, tMicros: delivery.arrivalMicroseconds)
             }
