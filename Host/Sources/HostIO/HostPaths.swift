@@ -3,6 +3,7 @@
 //   <XDG_CONFIG_HOME or ~/.config>/lyte       noise_static.key, paired_clients,
 //                                             host.conf (the unit's knobs)
 //   <XDG_STATE_HOME or ~/.local/state>/lyte   host.log, the audio crash ledger
+//   <XDG_RUNTIME_DIR or /run/user/UID>/lyte   control.sock (lyte-host pair)
 //
 // An XDG variable counts only when it holds an absolute path (the spec's
 // rule); otherwise the home default applies.
@@ -34,18 +35,27 @@ public struct HostPaths: Equatable, Sendable {
     public let configDirectory: String
     /// `<state home>/lyte` — log and crash-recovery state.
     public let stateDirectory: String
+    /// `<runtime dir>/lyte` — the running host's control socket. The login
+    /// makes its parent, which may not be there yet.
+    public let runtimeDirectory: String
     /// `~/.config/lyte-host` — the pre-XDG identity directory; read-only.
     public let legacyConfigDirectory: String
 
-    public init(home: String, environment: [String: String] = [:]) {
-        func base(_ key: String, _ fallback: String) -> String {
-            if let value = environment[key], value.hasPrefix("/") {
-                return Self.trimmed(value)
+    public init(
+        home: String, environment: [String: String] = [:],
+        user: UInt32 = getuid()
+    ) {
+        func named(_ key: String) -> String? {
+            environment[key].flatMap {
+                $0.hasPrefix("/") ? Self.trimmed($0) : nil
             }
-            return Self.trimmed(home) + fallback
+        }
+        func base(_ key: String, _ fallback: String) -> String {
+            named(key) ?? Self.trimmed(home) + fallback
         }
         configDirectory = base("XDG_CONFIG_HOME", "/.config") + "/lyte"
         stateDirectory = base("XDG_STATE_HOME", "/.local/state") + "/lyte"
+        runtimeDirectory = (named("XDG_RUNTIME_DIR") ?? "/run/user/\(user)") + "/lyte"
         legacyConfigDirectory = Self.trimmed(home) + "/.config/lyte-host"
     }
 
@@ -53,7 +63,7 @@ public struct HostPaths: Equatable, Sendable {
     /// plus the XDG variables.
     public static func current() throws -> HostPaths {
         var environment: [String: String] = [:]
-        for key in ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+        for key in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"] {
             if let value = getenv(key) {
                 environment[key] = String(cString: value)
             }
@@ -79,7 +89,7 @@ public struct HostPaths: Equatable, Sendable {
     /// When only `~/.config/lyte-host/<name>` exists it is copied there
     /// first and `note` says so; the legacy file is left exactly as found.
     /// A new-location entry that appears meanwhile (another host process,
-    /// a `--pair` run) wins. A copy this call made that reads back wrong
+    /// a pairing) wins. A copy this call made that reads back wrong
     /// is removed — only that file, never an entry someone else put there
     /// — and the call throws, so no later start trusts it unverified; the
     /// next start copies again.

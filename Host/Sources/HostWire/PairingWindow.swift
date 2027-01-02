@@ -32,6 +32,11 @@ public struct PairingWindow {
         case paired(clientStaticPublicKey: [UInt8], saved: Bool)
         case expired
         case guessesSpent
+
+        /// The window is over, and nothing follows.
+        public var isFinal: Bool {
+            if case .guessFailed = self { false } else { true }
+        }
     }
 
     private struct Opening {
@@ -116,11 +121,10 @@ public struct PairingWindow {
     public mutating func handleReliableCtrl(
         _ message: [UInt8], now: UInt64
     ) -> PairingResponderService.Output? {
-        guard let type = message.first, Self.messageTypes.contains(type)
-        else { return nil }
+        guard Self.isPairingMessage(message) else { return nil }
         advance(now: now)
-        guard let opening,
-              now < opening.deadlineNS || type != CtrlMessageType.pairingShareA
+        guard let opening, now < opening.deadlineNS
+                || message.first != CtrlMessageType.pairingShareA
         else { return PairingResponderService.Output() }
         let output = opening.responder.handleReliableCtrl(message, now: now)
         settle()
@@ -137,10 +141,12 @@ public struct PairingWindow {
         notices.append(.expired)
     }
 
-    /// The shell tried to store the key `.paired` named.
+    /// The shell tried to store the key `.paired` named. An open window
+    /// is a later one, whose person is owed nothing about it.
     public mutating func noteStored(
         clientStaticPublicKey: [UInt8], saved: Bool
     ) {
+        guard opening == nil else { return }
         notices.append(.paired(
             clientStaticPublicKey: clientStaticPublicKey, saved: saved))
     }
@@ -150,10 +156,15 @@ public struct PairingWindow {
         return notices
     }
 
-    private static let messageTypes: Set<UInt8> = [
-        CtrlMessageType.pairingShareA, CtrlMessageType.pairingShareB,
-        CtrlMessageType.pairingConfirm, CtrlMessageType.pairingReject,
-    ]
+    public static func isPairingMessage(_ message: [UInt8]) -> Bool {
+        switch message.first {
+        case CtrlMessageType.pairingShareA, CtrlMessageType.pairingShareB,
+             CtrlMessageType.pairingConfirm, CtrlMessageType.pairingReject:
+            true
+        default:
+            false
+        }
+    }
 
     /// After the responder moved: closes a window that is spent, and
     /// tells of a guess once its run can no longer pair.

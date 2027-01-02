@@ -11,7 +11,8 @@
 // challenges (a stateless RetryChallenge datagram for the caller to send
 // to the asking tuple) or refuses; an admitted message 1 is read on fresh
 // responder state, and its client static must be in the paired set when
-// one is configured. An authenticated message 1 is handed back with its
+// one is configured (or, while the host is open to pairing, is marked a
+// stranger's). An authenticated message 1 is handed back with its
 // message 2 and transport, and only then remembered as answered; `Session`
 // sends the answer.
 //
@@ -26,6 +27,8 @@ public struct AuthenticatedHandshake: Sendable {
     public let clientTuple: FourTuple
     public let message1: [UInt8]
     public let remoteStaticPublicKey: [UInt8]
+    /// Outside the configured paired set, and admitted only to pair.
+    public let isStranger: Bool
     package let message2: [UInt8]
     package let transport: NoiseTransport
 }
@@ -34,7 +37,8 @@ public struct HandshakeAcceptor: Sendable {
     public struct Config: Sendable {
         public var hostStatic: NoiseKeyPair
         public var gate: HandshakeGate.Config
-        /// Non-nil: only these client statics authenticate.
+        /// Non-nil: only these client statics authenticate, and those
+        /// `pair` adds.
         public var allowedClientStaticPublicKeys: [[UInt8]]?
 
         public init(
@@ -97,7 +101,10 @@ public struct HandshakeAcceptor: Sendable {
         package var message1: ArraySlice<UInt8>
     }
 
-    private let config: Config
+    private var config: Config
+    /// The host is open to pairing: a client outside the paired set
+    /// authenticates too, marked a stranger.
+    public var admitsStrangers = false
     private var gate: HandshakeGate
     private var answered = AnsweredHandshakeMemory()
     /// The CTRL seq of the next RetryChallenge; the client reads only the
@@ -113,6 +120,13 @@ public struct HandshakeAcceptor: Sendable {
     public var hostStaticPublicKey: [UInt8] { config.hostStatic.publicKey }
     /// Whether the flood dial currently demands a retry cookie.
     public var cookieMode: Bool { gate.cookieMode }
+
+    /// A client paired while this host runs.
+    public mutating func pair(_ clientStaticPublicKey: [UInt8]) {
+        guard config.allowedClientStaticPublicKeys?
+            .contains(clientStaticPublicKey) == false else { return }
+        config.allowedClientStaticPublicKeys?.append(clientStaticPublicKey)
+    }
 
     public mutating func accept(
         _ datagram: ArraySlice<UInt8>, from tuple: FourTuple, now: UInt64
@@ -172,15 +186,17 @@ public struct HandshakeAcceptor: Sendable {
                 role: .responder, staticKeys: config.hostStatic)
             _ = try responder.readMessage1(message1)
             let remote = responder.remoteStaticPublicKey ?? []
-            if let allowed = config.allowedClientStaticPublicKeys,
-               !allowed.contains(remote) {
+            let isStranger = config.allowedClientStaticPublicKeys
+                .map { !$0.contains(remote) } ?? false
+            guard !isStranger || admitsStrangers else {
                 return .refused(
                     .handshakeFailed("client static not in the paired set"))
             }
             let message2 = try responder.writeMessage2()
             handshake = AuthenticatedHandshake(
                 clientTuple: tuple, message1: Array(message1),
-                remoteStaticPublicKey: remote, message2: message2,
+                remoteStaticPublicKey: remote, isStranger: isStranger,
+                message2: message2,
                 transport: try responder.makeTransport())
         } catch {
             return .refused(.handshakeFailed(String(describing: error)))

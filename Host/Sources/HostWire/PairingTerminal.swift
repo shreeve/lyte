@@ -167,6 +167,8 @@ public struct PairingTerminal {
     public static let cancelled = "Cancelled. The link no longer works."
     public static let hostStopped =
         "The Lyte host stopped, so the link no longer works."
+    public static let noAnswer =
+        "The Lyte host is running but did not answer. Try again in a moment."
     public static let versionMismatch =
         "The running Lyte host is a different version. Restart it, then try again."
 

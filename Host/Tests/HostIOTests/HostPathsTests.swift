@@ -33,13 +33,17 @@ final class HostPathsTests: XCTestCase {
         XCTAssertEqual(paths.config("noise_static.key"),
                        home + "/.config/lyte/noise_static.key")
         XCTAssertEqual(paths.state("host.log"), home + "/.local/state/lyte/host.log")
+        XCTAssertEqual(HostPaths(home: home, user: 1_234).runtimeDirectory,
+                       "/run/user/1234/lyte", "where a login puts it")
     }
 
     func testAbsoluteXdgVariablesWinAndRelativeOnesAreIgnored() {
         let custom = HostPaths(home: home, environment: [
             "XDG_CONFIG_HOME": home + "/cfg/",
             "XDG_STATE_HOME": home + "/st",
+            "XDG_RUNTIME_DIR": home + "/run",
         ])
+        XCTAssertEqual(custom.runtimeDirectory, home + "/run/lyte")
         XCTAssertEqual(custom.configDirectory, home + "/cfg/lyte")
         XCTAssertEqual(custom.stateDirectory, home + "/st/lyte")
         XCTAssertEqual(custom.legacyConfigDirectory, home + "/.config/lyte-host",
@@ -166,7 +170,7 @@ final class HostPathsTests: XCTestCase {
 
         let (path, note) = try paths.adoptConfigFile(
             "noise_static.key", readBack: { path in
-                try SecretFile.write([9, 9], to: path) // a --pair run wins
+                try SecretFile.write([9, 9], to: path) // a pairing wins
                 return try SecretFile.read(path)
             })
         XCTAssertEqual(path, target)

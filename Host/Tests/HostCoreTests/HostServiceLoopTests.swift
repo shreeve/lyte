@@ -7,19 +7,14 @@ final class HostServiceLoopTests: XCTestCase {
     private let empty = HostServiceLoop.LegEvidence(
         frames: 0, firstPacketStartsStream: false)
 
-    func testOnlyAnUnclockedNonPairingListenerIsTheService() {
+    func testOnlyAnUnclockedListenerIsTheService() {
         typealias Loop = HostServiceLoop
         XCTAssertEqual(
-            Loop.posture(secondsGiven: false, pairing: false, seconds: 5),
-            .service)
+            Loop.posture(secondsGiven: false, seconds: 5), .service)
         XCTAssertEqual(
-            Loop.posture(secondsGiven: true, pairing: false, seconds: 7_200),
+            Loop.posture(secondsGiven: true, seconds: 7_200),
             .singleSession(seconds: 7_200),
             "an explicit --seconds keeps the bounded one-session run")
-        XCTAssertEqual(
-            Loop.posture(secondsGiven: false, pairing: true, seconds: 5),
-            .singleSession(seconds: 5),
-            "one PIN, one session")
     }
 
     func testTheServiceHasNoClockAndServesSessionAfterSession() {

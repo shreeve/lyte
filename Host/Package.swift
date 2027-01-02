@@ -84,6 +84,7 @@ var targets: [Target] = [
         name: "HostIOTests",
         dependencies: [
             "HostIO",
+            "HostWire",
             .product(name: "LyteWire", package: "Wire"),
         ]
     ),

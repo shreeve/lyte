@@ -63,12 +63,11 @@ public struct HostServiceLoop: Sendable {
     }
 
     /// The posture a listening command line asks for: without an explicit
-    /// clock and without pairing it is the service. A pairing run mints
-    /// one PIN, which one session consumes.
+    /// clock it is the service.
     public static func posture(
-        secondsGiven: Bool, pairing: Bool, seconds: Double
+        secondsGiven: Bool, seconds: Double
     ) -> Posture {
-        !secondsGiven && !pairing ? .service : .singleSession(seconds: seconds)
+        secondsGiven ? .singleSession(seconds: seconds) : .service
     }
 
     /// The bound on the next session's leg, in seconds.
