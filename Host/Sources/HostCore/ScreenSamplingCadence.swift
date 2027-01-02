@@ -12,7 +12,8 @@ public struct ScreenSamplingCadence: Sendable, Equatable {
     }
 
     public let periodMicroseconds: UInt64
-    private var nextBeatMicroseconds: UInt64?
+    /// The beat the shell may sleep until; nil before the first poll.
+    public private(set) var nextBeatMicroseconds: UInt64?
 
     public init(periodMicroseconds: UInt64 = ScoreBeat.periodMicroseconds) {
         precondition(periodMicroseconds > 0)

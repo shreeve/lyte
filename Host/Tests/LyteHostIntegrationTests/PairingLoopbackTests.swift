@@ -309,6 +309,36 @@ final class PairingLoopbackTests: XCTestCase {
         }
         XCTAssertEqual(rig.injector.count, 1)
     }
+
+    /// The janitor sleeps until the session queues work for it: a pairing
+    /// finished during a session is stored long before the sleep would end.
+    func testQueuedShellWorkEndsTheJanitorsSleep() throws {
+        let rig = try Rig(
+            directory: root + "/lyte", hostStatic: hostStatic, allowed: nil)
+        defer { rig.stop() }
+        rig.start(directory: root + "/lyte")
+        eventually("the link") { rig.link != nil }
+        let client = try Client(
+            port: rig.wire.localPort, hostKey: hostStatic.publicKey)
+        XCTAssertTrue(try client.dial())
+        eventually("served") { rig.outcome == .established }
+
+        nonisolated(unsafe) let wire = rig.wire
+        let paired = DispatchSemaphore(value: 0), swept = DispatchSemaphore(value: 0)
+        Thread {
+            repeat {
+                wire.awaitShellWork(ShellWait(timeoutNS: 30_000_000_000))
+                wire.service()
+            } while paired.wait(timeout: .now()) == .timedOut
+            swept.signal()
+        }.start()
+        XCTAssertTrue(try client.pair(pin: XCTUnwrap(rig.link).pin))
+        try client.run(seconds: 5) { rig.exit != nil }
+        XCTAssertEqual(rig.exit, PairingCommand.Exit.paired, rig.output)
+        paired.signal()
+        wire.wakeShell()
+        XCTAssertEqual(swept.wait(timeout: .now() + 5), .success)
+    }
 }
 
 private final class RecordingInjector: InputInjector, @unchecked Sendable {

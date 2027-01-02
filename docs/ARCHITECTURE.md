@@ -183,10 +183,10 @@ the current package graph.
 | Where | Owner | Notes |
 |---|---|---|
 | Host `SessionWire` | one priority-inheriting mutex (`PriorityInheritingLock`) over `Session` and the outbox | Pacer insertion, release (chan-2 seq and seal) and flush keep one order; a preempted default-priority holder runs at the waiting sender's priority |
-| Host capture | `DirectEyeLeg` capture thread | Calls `sendFrame`; reads one leg snapshot per poll |
+| Host capture | `DirectEyeLeg` capture thread | Calls `sendFrame`; reads one leg snapshot per pass; sleeps to the next 60 Hz beat unless an owed IDR or the session's end signals its eventfd |
 | Host audio | 5 ms audio thread (SCHED_RR when granted) | Publishes into a mailbox; never waits on the session lock |
 | Host sender | SCHED_RR sender thread | `ppoll` on its eventfd, the sockets and the next session timer; reads only the sockets that polled readable |
-| Host janitor | 10 ms service thread | Clipboard, bulk files, audio routing, pairing outcomes |
+| Host janitor | service thread | Clipboard, bulk files, audio routing, pairing outcomes; sleeps until the session queues work, the D-Bus socket is readable, or 100 ms pass (10 ms during a clipboard transfer) |
 | Client receive | `UdpReceiveEndpoint` thread | Decode, unseal and demux inline |
 | Client core | `LyteUdpSessionCore` lock | ARQ, control decisions and books; callbacks run outside it, except that state and mode edges are delivered in decision order under a separate edge lock |
 | Client video | `sampleQueue`, then the handoff's delivery queue | Sample build off the receive thread; renderer enqueue off the main thread |

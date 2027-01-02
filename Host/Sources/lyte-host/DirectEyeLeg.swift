@@ -1,7 +1,8 @@
 // DirectEyeLeg: the host's capture leg. A phase-stable 60 Hz screen beat
 // drives HostEye's EyePipeline (scanout import, GPU pixel fingerprint,
 // blit, native VAAPI encode); access units go straight to the session's
-// sendFrame (or the probe file). Per poll it honors one session snapshot:
+// sendFrame (or the probe file). Between beats the leg sleeps until a forced IDR is owed
+// or the session ends. On every pass it honors one session snapshot:
 // forced-IDR demands (served on a still screen by re-encoding the retained
 // frame), rate directives (no reset), the agreed chroma posture, the quiet
 // video posture, and pre-encode admission against the latency budget. A
@@ -64,7 +65,6 @@ final class DirectEyeLeg {
         /// The leg's wall-clock bound; `.infinity` for a service session.
         var seconds: Double
         var qp: Int32 = 24
-        var pollUs: UInt32 = 1000
         /// Wire rate → the encoder's VBR envelope (0 = CQP).
         var bitrateBitsPerSecond: Int64 = 0
         /// The opening VBV (bits): the one-FEC-group frame ceiling the
@@ -282,7 +282,8 @@ final class DirectEyeLeg {
         // Shell pendings (0x19 posture, the 0x24 cursor shape,
         // clipboard, bulk file I/O, pairing outcomes) flush ONLY through
         // service(); sendFrame covers protocol timers, not the shell.
-        // This janitor thread is service()'s only caller, every 10 ms.
+        // This janitor thread is service()'s only caller, when the
+        // session queues work for it and at least every 100 ms.
         if let wire {
             nonisolated(unsafe) let leg = self
             nonisolated(unsafe) let wire = wire
@@ -299,14 +300,14 @@ final class DirectEyeLeg {
                         HostLogBound.check()
                         nextLogCheckMicros = start + Self.logCheckIntervalMicros
                     }
-                    wire.service()
+                    let wait = wire.service()
                     let took = SystemMonotonicClock.nowMicroseconds - start
                     leg.serviceLock.lock()
                     if took > leg.serviceMaxMicroseconds {
                         leg.serviceMaxMicroseconds = took
                     }
                     leg.serviceLock.unlock()
-                    usleep(10_000)
+                    wire.awaitShellWork(wait)
                 }
                 leg.serviceDone.signal()
             }
@@ -314,10 +315,11 @@ final class DirectEyeLeg {
             janitor.start()
         }
         defer {
-            if wire != nil {
+            if let wire {
                 serviceLock.lock()
                 serviceStopRequested = true
                 serviceLock.unlock()
+                wire.wakeShell()
                 serviceDone.wait()
             }
         }
@@ -364,11 +366,11 @@ final class DirectEyeLeg {
         var skippedObservationBeats: UInt64 = 0
         var observationSkipEvents: UInt64 = 0
         let t0 = SystemMonotonicClock.nowSeconds
-        // The stillness clock: last pixel change or client input.
+        // The stillness clock: the last pixel change.
         var lastActivitySeconds = t0
 
-        // Recovery and keepalive frames run on the 1 ms poll, independent
-        // of the 60 Hz observation grid.
+        // Recovery and keepalive frames are served on every pass, whether
+        // or not it is a beat.
         func serveRetainedFrameIfNeeded(
             _ snapshot: SessionWire.LegSnapshot?
         ) throws -> Bool {
@@ -467,8 +469,9 @@ final class DirectEyeLeg {
             return true
         }
 
-        /// Between observations: a retained frame may be owed, otherwise
-        /// sleep one poll. False ends the leg (the error is recorded).
+        /// Nothing new to encode: a retained frame may be owed, otherwise
+        /// sleep until the next beat, or until the session owes something
+        /// sooner. False ends the leg (the error is recorded).
         func idle(_ snapshot: SessionWire.LegSnapshot?) -> Bool {
             do {
                 if try serveRetainedFrameIfNeeded(snapshot) { return true }
@@ -476,13 +479,21 @@ final class DirectEyeLeg {
                 lastError = "direct: retained frame: \(error)"
                 return false
             }
-            usleep(config.pollUs)
+            var wake = samplingCadence.nextBeatMicroseconds ?? 0
+            let now = SystemMonotonicClock.nowMicroseconds
+            let retry = UInt64((lastDeliveryFailureSeconds
+                + Self.refusedIdrRetrySeconds) * 1e6) + 1
+            if staticIdrWanted, retry > now { wake = min(wake, retry) }
+            if let wire {
+                wire.awaitLegWork(untilMicroseconds: wake)
+            } else if wake > now {
+                usleep(UInt32(wake - now))
+            }
             return true
         }
 
-        var lastCursorPollUs: UInt64 = 0
         while SystemMonotonicClock.nowSeconds - t0 < config.seconds {
-            // One session-lock round trip per poll.
+            // One session-lock round trip per pass.
             let snapshot = wire?.takeLegSnapshot()
             if snapshot?.ended == true {
                 sessionEnded = true
@@ -494,14 +505,6 @@ final class DirectEyeLeg {
                 print("session: termination signal — closing cleanly")
                 terminationRequested = true
                 break
-            }
-            // The cursor plane is read on the 60 Hz grid, not every poll.
-            let cursorStart = SystemMonotonicClock.nowMicroseconds
-            if cursorStart &- lastCursorPollUs >= ScoreBeat.periodMicroseconds {
-                lastCursorPollUs = cursorStart
-                pollCursor(cursorWatcher)
-                lastStages.cursorUs =
-                    SystemMonotonicClock.nowMicroseconds - cursorStart
             }
 
             // Chroma is fixed when the encoder opens: a Best agreement
@@ -537,8 +540,9 @@ final class DirectEyeLeg {
                 }
             }
 
-            // Demands are taken every poll so recovery on a static desktop
-            // never waits for damage; the retained surface is re-encoded
+            // Demands are taken on every pass, and one ends the sleep
+            // between beats, so recovery on a static desktop never waits
+            // for damage; the retained surface is re-encoded
             // with its ORIGINAL capture time (not a network-late frame).
             if snapshot?.idrOwed == true {
                 staticIdrWanted = true
@@ -561,6 +565,10 @@ final class DirectEyeLeg {
                         """)
                 }
             }
+            let cursorStart = SystemMonotonicClock.nowMicroseconds
+            pollCursor(cursorWatcher)
+            lastStages.cursorUs =
+                SystemMonotonicClock.nowMicroseconds - cursorStart
             guard let observation = screen.observe() else {
                 if screen.primaryPlaneMoved {
                     print("""
@@ -804,7 +812,7 @@ final class DirectEyeLeg {
                 return posture
             }
             if lyteTerminationRequested != 0 { return .yuv420 }
-            usleep(config.pollUs)
+            usleep(1_000)
         }
     }
 

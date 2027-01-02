@@ -37,6 +37,11 @@ Sparkle shows in the update window (docs/RELEASING.md).
   than the link could carry, and the picture fell behind your mouse. The
   bitrate settles at what the link carries.
 
+- **A Linux host does less when nothing is happening.** While connected, it
+  woke about a thousand times a second to look for work, and compressed
+  silence nobody would hear. It sleeps until there is something to do. The
+  picture, sound, mouse, and keyboard respond as quickly as before.
+
 - **Text sharpens when the screen stops moving.** On a slow link, a page
   stayed blurry long after you stopped scrolling or opened it. It sharpens
   over the next two to four seconds, sooner on a faster link. It stops as

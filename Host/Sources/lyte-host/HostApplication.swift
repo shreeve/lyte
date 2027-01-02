@@ -468,11 +468,14 @@ final class SessionHost {
     }
 
     /// Runs on the handshake wait's idle pass between sessions and on a
-    /// session's janitor during one — never both at once.
-    func serviceOrgans() {
+    /// session's janitor during one — never both at once. Returns what
+    /// the janitor should wait for.
+    @discardableResult
+    func serviceOrgans() -> ShellWait {
         clipboardLeaf?.service()
         advertiser?.service()
         pairing.service(now: SystemMonotonicClock.nowNanoseconds)
+        return clipboardLeaf?.wait ?? ShellWait()
     }
 
     /// Destroys the input devices (releasing anything held) and closes
@@ -619,7 +622,7 @@ static func serveSession(
     ))
 
     w.shellServiceHook = { [weak host] in
-        host?.serviceOrgans()
+        host?.serviceOrgans() ?? ShellWait()
     }
     // Client sets apply through the leaf; leaf-observed changes (echoes
     // included — the session's book suppresses them) flow back. Attach

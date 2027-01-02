@@ -42,12 +42,16 @@ final class AvahiAdvertiser {
     private var groupPath: String?
     private var schedule = AdvertisementSchedule()
     private var nextServiceNS: UInt64 = 0
+    private var nextInterfaceCheckNS: UInt64 = 0
 
     private static let dest = "org.freedesktop.Avahi"
     private static let serverInterface = "org.freedesktop.Avahi.Server"
     private static let groupInterface = "org.freedesktop.Avahi.EntryGroup"
     /// How often `service()` actually looks at the bus.
     private static let serviceIntervalNS: UInt64 = 100_000_000
+    /// How often the named interface is resolved again: each look opens a
+    /// socket.
+    private static let interfaceCheckIntervalNS: UInt64 = 1_000_000_000
 
     /// Files the service record now if it can. An unreachable bus or
     /// daemon, or a named interface that does not exist yet (a USB NIC
@@ -113,10 +117,13 @@ final class AvahiAdvertiser {
             }
         }
         if groupPath != nil, let filed = filedIfIndex,
-           let why = Self.refileReason(
-               interfaceName: interfaceName, filed: filed,
-               current: Self.interfaceIndex(named: interfaceName)) {
-            withdraw(why, nowNS: now)
+           now >= nextInterfaceCheckNS {
+            nextInterfaceCheckNS = now + Self.interfaceCheckIntervalNS
+            if let why = Self.refileReason(
+                interfaceName: interfaceName, filed: filed,
+                current: Self.interfaceIndex(named: interfaceName)) {
+                withdraw(why, nowNS: now)
+            }
         }
         fileIfDue(nowNS: now)
     }

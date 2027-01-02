@@ -290,9 +290,13 @@ extension PeerBackedClient {
 }
 
 extension Session {
-    /// The encoder-loop poll as a Bool: whether a fresh IDR is owed.
+    /// The encoder-loop poll as a Bool: whether a fresh IDR is owed. The
+    /// peek that wakes the encoder loop must agree with it every time.
     public func takeFreshKeyframeRequest() -> Bool {
-        !takeFreshKeyframeDemand().isEmpty
+        let owed = owesFreshKeyframe
+        let demand = takeFreshKeyframeDemand()
+        precondition(owed != demand.isEmpty && !owesFreshKeyframe)
+        return owed
     }
 
     /// A session answering the client's `message1Datagram` from `tuple`,

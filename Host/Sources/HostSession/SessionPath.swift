@@ -346,6 +346,9 @@ public struct PathValidator {
         return deadline
     }
 
+    /// What `takeFreshKeyframeRequest` would answer.
+    public var owesFreshKeyframe: Bool { keyframePending }
+
     /// True exactly once after each promotion; the encoder loop polls it
     /// like a client IDR request.
     public mutating func takeFreshKeyframeRequest() -> Bool {
